@@ -1,6 +1,10 @@
 # Sublimate on two Fargate tasks
 
+**[Watch the before-and-after comparison](https://andrewyi.xyz/nr-fargate-lb-sign-research/#after)**. The recorded MinIO run uses two processes with separate temporary credentials and the same bucket permissions. [Videos and storage receipts](./recordings/minio/README.md)
+
 This Vue app uploads a deterministic 36 MiB file in six parts. Task A starts the multipart upload and issues URLs for parts 1–5. Task B issues the URL for part 6. Each task uses its own AWS SDK v3 client and credentials. The browser sends the file bytes directly to S3 and returns the part ETags to the backend. [Sublimate browser library](https://github.com/AndrewHYi/sublimate) · [HTTP contract for backend implementers](./docs/http-api.md)
+
+The app shows which task issued each URL, which parts received a successful PUT response, and how the upload promise settled. [Watch the local HTTP fixture previews](./recordings/local/README.md)
 
 | Scenario | Expected result |
 | --- | --- |
