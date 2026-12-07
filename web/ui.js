@@ -2,9 +2,11 @@ import { createApp, h, reactive } from 'vue';
 import { fixtureFile } from '../fixture.js';
 
 export function mount({ name, scenarios, upload, allowCancel = false }) {
+  const environment = ['Local HTTP fixture', 'Local MinIO'].includes(window.proofEnvironment)
+    ? window.proofEnvironment : 'Fargate signing research';
   const requested = new URLSearchParams(location.search).get('scenario');
   const scenario = Object.hasOwn(scenarios, requested) ? requested : Object.keys(scenarios)[0];
-  const proof = reactive({ key: '', requestId: '', events: [], promiseOutcome: null });
+  const proof = reactive({ key: '', requestId: '', events: [], accepted: [], promiseOutcome: null });
   window.proof = proof;
   const state = reactive({ status: 'idle', progress: 0, message: '', canCancel: false });
   let cancelUpload;
@@ -17,7 +19,7 @@ export function mount({ name, scenarios, upload, allowCancel = false }) {
   }
   async function start() {
     if (state.status === 'uploading') return;
-    Object.assign(proof, { key: '', requestId: '', events: [], promiseOutcome: null });
+    Object.assign(proof, { key: '', requestId: '', events: [], accepted: [], promiseOutcome: null });
     Object.assign(state, { status: 'uploading', progress: 0, message: '', canCancel: false });
     cancellation = null;
     try {
@@ -56,24 +58,33 @@ export function mount({ name, scenarios, upload, allowCancel = false }) {
       if (!assignments.has(event.task)) assignments.set(event.task, new Set());
       for (const number of event.partNumbers) assignments.get(event.task).add(number);
     }
-    const signedParts = [...assignments].map(([task, numbers]) =>
-      'Task ' + task + ' · ' + [...numbers].sort((a, b) => a - b).join(', '));
+    const byNumber = numbers => [...new Set(numbers)].sort((a, b) => a - b).join(', ') || '—';
+    const mixedComplete = state.status === 'complete' && [1, 2, 3, 4, 5, 6].every(n =>
+      proof.accepted.some(part => part.partNumber === n && part.task === (n === 6 ? 'B' : 'A')));
     return h('main', [
-      h('header', [h('p', { class: 'project' }, 'Fargate signing research'), h('h1', name + ' upload'),
+      h('header', [h('p', { class: 'project' }, environment), h('h1', name + ' upload'),
         h('p', scenarios[scenario].description)]),
-      h('label', { for: 'scenario' }, 'Scenario'),
+      h('div', { class: 'setup' }, [h('div', [h('label', { for: 'scenario' }, 'Scenario'),
       h('select', { id: 'scenario', value: scenario, disabled: state.status === 'uploading',
         onChange: e => { location.search = new URLSearchParams({ scenario: e.target.value }); } },
-        Object.entries(scenarios).map(([value, s]) => h('option', { value }, s.title))),
+        Object.entries(scenarios).map(([value, s]) => h('option', { value }, s.title)))]),
       h('p', { class: 'file' }, ['fixture.bin', h('span', '36 MiB · six parts')]),
       h('div', { class: 'controls' }, [h('button', { 'data-testid': 'start', onClick: start,
         disabled: state.status === 'uploading' }, 'Upload fixture'),
         allowCancel && h('button', { 'data-testid': 'cancel', class: 'secondary', onClick: cancel,
-          disabled: !state.canCancel }, 'Cancel')]),
+          disabled: !state.canCancel }, 'Cancel')])]),
       h('div', { class: 'row' }, [h('label', { for: 'progress' }, 'Progress'), h('span', state.progress + '%')]),
       h('progress', { id: 'progress', 'data-testid': 'progress', max: 100, value: state.progress }),
+      h('table', { 'data-testid': 'tasks' }, [
+        h('thead', h('tr', ['URL issuer', 'Signed parts', 'Accepted PUTs'].map(title => h('th', { scope: 'col' }, title)))),
+        h('tbody', ['A', 'B'].map(task => h('tr', [h('th', { scope: 'row' }, 'Task ' + task),
+          h('td', byNumber(assignments.get(task) ?? [])),
+          h('td', byNumber(proof.accepted.filter(p => p.task === task).map(p => p.partNumber))),
+        ]))),
+      ]),
+      mixedComplete && h('p', { class: 'result' }, 'Upload complete using URLs from both tasks.'),
       h('dl', [h('dt', 'Status'), h('dd', { 'data-testid': 'status', 'aria-live': 'polite' }, state.status),
-        h('dt', 'Signed parts'), h('dd', { 'data-testid': 'tasks' }, signedParts.join(' / ') || '—'),
+        h('dt', 'Upload promise'), h('dd', { 'data-testid': 'outcome' }, proof.promiseOutcome || '—'),
         h('dt', 'Object key'), h('dd', { 'data-testid': 'key' }, proof.key || '—')]),
       state.message && h('p', { role: 'status' }, state.message),
     ]);
