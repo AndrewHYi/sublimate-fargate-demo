@@ -1,0 +1,38 @@
+# Multipart upload HTTP contract
+
+The uploader needs one backend configuration field, `endpoint`. It sends JSON POST requests to four paths below that endpoint. The backend owns object authorization, bucket selection, region, and AWS credentials. A Rails controller can provide the same interface using its S3 client and presigner.
+
+In this demo, `POST /a/sublimate/api/success/config` or `POST /a/sublimate/api/cancel/config` with `{}` issues a 45-minute HttpOnly, SameSite=Strict session cookie. The response includes `endpoint`, a server-generated fixture `key`, and the UUID in that key for the proof runner. The library receives only `endpoint` during `setup`. Its own randomly generated `requestId` travels on every operation and identifies one accepted file across retries. A production controller should bind that ID and its generated key to the authenticated caller.
+
+| Operation | JSON request | HTTP 200 JSON response |
+| --- | --- | --- |
+| `POST <endpoint>/start` | `{"requestId":"…","name":"fixture.bin","size":37748736,"partSize":6291456}` | `{"uploadId":"…","key":"…"}` |
+| `POST <endpoint>/sign` | `{"requestId":"…","uploadId":"…","key":"…","partNumbers":[1,2,3,4,5]}` | `{"urls":[{"partNumber":1,"url":"…"},…]}` |
+| `POST <endpoint>/complete` | `{"requestId":"…","uploadId":"…","key":"…","parts":[{"partNumber":1,"etag":"\"opaque-tag\""},…]}` | `{"key":"…"}` |
+| `POST <endpoint>/abort` | `{"requestId":"…","uploadId":"…","key":"…"}` or `{"requestId":"…","name":"fixture.bin"}` | `{}` |
+
+### Start
+
+Allocate a server-owned key and persist the upload ID, file size, part size and caller identity. A retry for the same request must reuse its original upload. Reject any attempt to change its identity or file parameters. This demo admits one fixture per session and derives its size and per-part checksums from the published fixture generator.
+
+### Sign and upload parts
+
+Authorize the exact key and upload ID before issuing a distinct URL for each requested part number. Accept one to five unique, one-based numbers within the file’s part count. The proof task that receives part six returns an HTTP 307 to the B route when needed. The browser follows the redirect and B answers with its own SDK-presigned URLs. Each successful API response includes `X-Proof-Task` for attribution.
+
+The browser makes a binary PUT to each URL before it expires. Preserve the opaque query string and the response’s ETag, including quotation marks. Permit the application origin and PUT in bucket CORS and expose the ETag response header. The demo URLs last 120 seconds and include the expected part SHA-256 in their signed query. A retried batch can use fresh URLs. Keep presigned URLs out of logs and evidence. [S3 UploadPart](https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPart.html)
+
+### Complete
+
+Accept the full ordered manifest and preserve the ETags exactly. The proof backend provides its expected SHA-256 for each part, completes the object, and records the result under the request ID. Return the same key if the same manifest is retried after completion. Persist the completion intent before calling S3 so an ambiguous response can be reconciled with the unique object key, request metadata and expected size. Reject a different manifest for a previously submitted completion.
+
+A successful `add()` resolves to the key. Its `complete(xhr, objectKey, stats)` callback receives the XHR from this backend POST. Code that examines `xhr.responseText` receives the JSON completion response.
+
+### Abort and retry
+
+Abort all outstanding multipart uploads belonging to the request and acknowledge once cleanup finishes. If the client lost the start response, it sends the request ID and name so the server can locate and abort the upload. If that abort arrives before start, write an aborted record immediately. A late start must observe it. A repeated abort succeeds after cleanup. An upload already committed by S3 returns a conflict.
+
+The proof routes lifecycle mutations to the single A task and serializes concurrent mutations for each session. Both A and B read run-scoped S3 state records. Conditional writes detect stale state. A retry of an interrupted start looks up pending multipart uploads at the session’s exact key. Completion retries consult the saved manifest and S3 object metadata. For a deployment with several lifecycle writers, serialize transitions by request ID using the application’s durable store.
+
+### Errors
+
+Respond with a non-2xx status and an error object such as `{"error":"Upload does not belong to this session"}`. Use 400 for invalid data, 403 for unauthorized requests and 409 for conflicting state. The uploader retries transient transport errors, 408, 429 and 5xx with bounded backoff. A recognized S3 expiry response causes it to request a fresh URL. Other terminal failures trigger backend abort. S3 returns its own response format on the separate PUT requests.

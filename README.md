@@ -1,0 +1,25 @@
+# Sublimate on two Fargate tasks
+
+This Vue app uploads a deterministic 36 MiB file in six parts. Task A starts the multipart upload and issues URLs for parts 1–5. Task B issues the URL for part 6. Each task uses its own AWS SDK v3 client and credentials. The browser sends the file bytes directly to S3 and returns the part ETags to the backend. [Sublimate browser library](https://github.com/AndrewHYi/sublimate) · [HTTP contract for backend implementers](./docs/http-api.md)
+
+| Scenario | Expected result |
+| --- | --- |
+| `success` | S3 accepts URLs issued by both tasks. The downloaded object matches the fixture SHA-256. |
+| `cancel` | Cancelling while a part is in flight rejects the browser’s upload promise. S3 has zero completed objects and zero pending multipart uploads at the run’s object key. |
+
+The commercial proof uses the same fixture as the stock Evaporate comparison. Each byte at offset `i` equals `i % 251`. The full-object SHA-256 is `1e2dd1864efa43fa8b6ed4263d9bd4c992c2d1891cfff5dce0e94c289707d69a`. [Commercial AWS recordings and results](./recordings/README.md) · [Stock Evaporate comparison](https://github.com/AndrewHYi/evaporate-fargate-demo)
+
+## Run the local tests
+
+Use Node 22 or newer. The HTTP tests exercise the AWS SDK presigner, retry recovery, cancellation races and object authorization. The Chromium tests run the built app with both task handlers and a local S3 fixture. They verify the uploaded bytes and cancel after the first part succeeds. The tests use invented task credentials.
+
+```sh
+npm ci
+npm test
+npx playwright install chromium
+npm run test:browser
+```
+
+## Run in the proof stack
+
+Build with `npm run build` and serve with `npm start`. Set `TASK_ID` to `A` or `B` and supply `S3_BUCKET`, `AWS_REGION` and `RUN_ID`. The default port is 3001. The health check is `GET /healthz`. Open `/a/sublimate/?scenario=success` or `/a/sublimate/?scenario=cancel` and click **Upload fixture**. The cancel button becomes available once the library accepts the file. The proof runner holds outstanding parts during its cancellation check. [Deployment and teardown](https://github.com/AndrewHYi/nr-fargate-lb-sign-research)
