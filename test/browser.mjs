@@ -20,7 +20,10 @@ const recording = process.argv.includes('--record-local');
 const destination = fileURLToPath(new URL('../recordings/local/', import.meta.url));
 const viewport = { width: 1000, height: 760 };
 
-for (const scenario of ['success', 'cancel']) test('built Vue app and SDK URLs in Chromium: ' + scenario, { timeout: 45_000 }, async t => {
+for (const name of recording ? ['success', 'cancel'] : ['success', 'cancel', 'retry']) test('built Vue app and SDK URLs in Chromium: ' + name, { timeout: 45_000 }, async t => {
+  const exerciseRetry = name === 'retry';
+  const scenario = exerciseRetry ? 'success' : name;
+  let retrySent = false;
   const s3 = storage();
   const apps = {};
   const issued = new Map();
@@ -64,6 +67,11 @@ for (const scenario of ['success', 'cancel']) test('built Vue app and SDK URLs i
       assert.equal(issued.get(url.href), task, 'browser PUT must use the exact URL from the issuing task');
       assert.ok(url.searchParams.get('X-Amz-Credential').startsWith('local-' + task + '/'));
       assert.ok(url.searchParams.get('X-Amz-Security-Token') === 'token-' + task);
+      if (exerciseRetry && n === 3 && !retrySent) {
+        retrySent = true;
+        return route.fulfill({ status: 503, headers: { 'Access-Control-Allow-Origin': origin },
+          body: '<Error><Code>SlowDown</Code><Message>Local fixture mismatch</Message></Error>' });
+      }
       if (scenario === 'cancel' && n > 1) {
         heldParts.add(n);
         await hold;
@@ -80,7 +88,25 @@ for (const scenario of ['success', 'cancel']) test('built Vue app and SDK URLs i
         ETag: etag }, body: '' });
     } catch (e) { error ??= e; return route.abort().catch(() => {}); }
   });
-  await page.addInitScript(() => { window.proofEnvironment = 'Local HTTP fixture'; });
+  const consoleRows = [];
+  page.on('console', msg => {
+    if (msg.type() === 'info' && msg.text().startsWith('[upload trace]')) consoleRows.push(msg.args()[1].jsonValue());
+  });
+  await page.addInitScript(() => {
+    window.proofEnvironment = 'Local HTTP fixture';
+    const slice = File.prototype.slice;
+    let fixture;
+    window.fixtureSlices = { sameFile: true, preview: 0, upload: 0 };
+    File.prototype.slice = function(start, end, ...args) {
+      if (this.name === 'fixture.bin') {
+        fixture ??= this;
+        if (this !== fixture) window.fixtureSlices.sameFile = false;
+        if (end - start === 256) window.fixtureSlices.preview++;
+        if (end - start >= 1024 * 1024) window.fixtureSlices.upload++;
+      }
+      return slice.call(this, start, end, ...args);
+    };
+  });
   await page.goto(origin + '/a/sublimate/?scenario=' + scenario);
   await page.getByText('Local HTTP fixture', { exact: true }).waitFor();
   let scratch;
@@ -105,6 +131,42 @@ for (const scenario of ['success', 'cancel']) test('built Vue app and SDK URLs i
       document.querySelector('[data-testid=status]').textContent), undefined, { timeout: 20_000 });
     if (error) throw error;
     const { key, events, accepted, promiseOutcome } = await page.evaluate(() => JSON.parse(JSON.stringify(window.proof)));
+    const rows = await page.evaluate(() => window.proof.trace);
+    const eventsTable = page.getByRole('table', { name: 'Upload events' });
+    assert.deepEqual(await eventsTable.locator('tbody tr td:nth-child(2)').allTextContents(), rows.map(row => row.action));
+    assert.deepEqual(await Promise.all(consoleRows), rows.map(row => ({ demo: 'Sublimate', scenario, ...row })));
+    assert.ok(rows.every((row, i) => row.run === 1 && (!i || rows[i - 1].elapsedMs <= row.elapsedMs)));
+    const slices = await page.evaluate(() => window.fixtureSlices);
+    assert.equal(slices.sameFile, true);
+    assert.equal(slices.preview, 6);
+    assert.ok(slices.upload > 0);
+    assert.doesNotMatch(JSON.stringify(rows), /https?:|runs\/|AWS4-|X-Amz-|test-only|token-[AB]|local-[AB]|test-upload|Local fixture mismatch/i);
+    const apiResponses = rows.filter(row => row.action === 'Config response' || /^API .+ response$/.test(row.action));
+    assert.ok(apiResponses.every(row => typeof row.requestId === 'string' && /^[a-f0-9-]{36}$/.test(row.requestId)));
+    assert.equal(new Set(apiResponses.map(row => row.requestId)).size, apiResponses.length);
+    assert.deepEqual(rows.filter(row => row.requestId), apiResponses);
+    const ids = page.locator('.request-id');
+    assert.equal(await ids.count(), apiResponses.length);
+    await ids.first().getByText('Request ID').click();
+    assert.equal(await ids.first().locator('code').innerText(), apiResponses[0].requestId);
+    assert.ok(rows.some(row => row.action === 'Config response' && row.task === 'A' && row.status === 200));
+    assert.ok(rows.some(row => row.action === 'API start response' && row.task === 'A' && row.status === 200));
+    const puts = rows.filter(row => row.action === 'S3 PUT response');
+    const acceptedRows = puts.filter(row => row.status === 200).sort((a, b) => a.part - b.part);
+    assert.deepEqual(acceptedRows.map(({ task, part }) => [task, part]), Array.from({ length: scenario === 'success' ? 6 : 1 },
+      (_, i) => [i === 5 ? 'B' : 'A', i + 1]));
+    assert.ok(rows.some(row => row.action === 'API ' + (scenario === 'success' ? 'complete' : 'abort') + ' response' &&
+      row.task === 'A' && row.status === 200));
+    assert.equal(rows.at(-1).action, 'Upload promise ' + promiseOutcome);
+    if (scenario === 'cancel') {
+      assert.ok(rows.some(row => row.action === 'Cancel requested'));
+      assert.ok(rows.some(row => row.action === 'S3 PUT interrupted'));
+    }
+    if (exerciseRetry) {
+      const attempts = puts.filter(row => row.part === 3).map(({ status, code }) => [status, code]);
+      assert.deepEqual(attempts, [[503, 'SlowDown'], [200, undefined]]);
+      assert.ok(rows.some(row => row.action === 'Retry scheduled'));
+    }
     let verified;
     assert.equal(await page.getByTestId('status').textContent(), scenario === 'success' ? 'complete' : 'cancelled');
     assert.equal(s3.uploads.size, 0);
