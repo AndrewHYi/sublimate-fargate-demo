@@ -28,7 +28,7 @@ async function jsonBody(request) {
 }
 
 export function proofServer({ demo, task, scenarios, route, log = console.info }) {
-  const operations = new Set(['config', 'start', 'sign', 'complete', 'abort']);
+  const operations = new Set(['config', 'start', 'sign', 'complete', 'abort', 'image']);
   const prefix = '/' + task.toLowerCase() + '/' + demo + '/';
   const assets = new Map([['', ['index.html', 'text/html']], ['app.js', ['app.js', 'text/javascript']],
     ['style.css', ['style.css', 'text/css']], ['implementations.json', ['implementations.json', 'application/json']]]);
