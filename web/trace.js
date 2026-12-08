@@ -45,7 +45,7 @@ export function observeRequest(xhr, trace, action, details, { storage = false } 
 // Keep the signed URL lookup private to this upload. Only the signer and part number enter the trace.
 export function observeUpload(endpoint, trace, signed, accepted) {
   const issued = new Map();
-  const apiRoutes = new Map(['start', 'sign', 'complete', 'abort'].map(op => [endpoint + '/' + op, op]));
+  const apiRoutes = new Map(['start', 'sign', 'complete', 'abort', 'checkpoint'].map(op => [endpoint + '/' + op, op]));
   function match(method, url) {
     const target = new URL(url, location.href);
     if (method === 'POST' && target.origin === location.origin && apiRoutes.has(target.pathname)) {

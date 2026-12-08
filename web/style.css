@@ -51,7 +51,7 @@ dd { margin:0; font-family:ui-monospace,monospace; font-size:.92rem; overflow-wr
 .part-tile:hover { border-color: #104a46; box-shadow: inset 0 0 0 1px #104a46; }
 .part-state { padding: .05rem 0; line-height: 1.45; font-size: .68rem; font-weight: 600; background: #ecf1ee; color: #42564e; }
 .part-state[data-state="Sending"] { background: #daeaf8; color: #214766; }
-.part-state[data-state="Accepted"] { background: #d9eee3; color: #185737; }
+.part-state[data-state="Saved"], .part-state[data-state="Accepted"] { background: #d9eee3; color: #185737; }
 .part-state:is([data-state="Rejected"], [data-state="Timed out"], [data-state="Error"]) { background: #fbe4de; color: #872c1a; }
 .part-state[data-state="Stopped"] { background: #f7eccc; color: #644718; }
 .hex-sample { background: #f1f5f2; padding: .55rem .65rem; margin-top: .5rem; }
@@ -93,3 +93,7 @@ dd { margin:0; font-family:ui-monospace,monospace; font-size:.92rem; overflow-wr
 @media (max-width: 26rem) {
   .part-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+
+.receipts ol { display: flex; gap: .35rem; padding: 0; list-style: none; }
+.receipts li { flex: 1; padding: .35rem; text-align: center; border: 1px solid currentColor; border-radius: .2rem; }
+.receipts li.saved { background: #155b51; color: white; }

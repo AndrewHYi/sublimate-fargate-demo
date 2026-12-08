@@ -1,22 +1,27 @@
 import { createApp, h, onUnmounted, reactive } from 'vue';
 import { fixtureInspector } from './inspector.js';
 import { startTrace } from './trace.js';
-import { fixtureFile, HEIGHT, WIDTH } from '../fixture.js';
+import { fixtureFile, HEIGHT, WIDTH, PART_COUNT, PART_SIZE } from '../fixture.js';
 
 const demoPurpose = new Map([
   ['sublimate', 'Demo 2 demonstrates the signing fix that Serial Fetch reuses in Demo 3. Sublimate requests URLs in batches of up to five, uploads up to five parts in parallel with XHR, and retries transient failures.'],
   ['serial-fetch', 'Demo 3 swaps Sublimate for Serial Fetch to test another uploader with the same signing fix as Demo 2. Serial Fetch requests one URL, uploads that part with fetch, and waits for S3 before requesting the next. Each part gets one attempt.'],
   ['ferrumist', 'Demo 4 uses the same signing fix as Sublimate. Ferrumist runs the upload in Rust compiled to WebAssembly. It requests two part URLs at a time and uses browser fetch to send each part in order. On a completed upload, task B signs parts 5 and 6.'],
+  ['rehydrate', 'Upload five parts, close this tab, and reopen this demo in the same browser. The new tab reads the saved receipts and asks task B to sign the last 6 MiB.'],
   ['evaporate-patched', 'Demo 5 runs a fork of the EvaporateJS library used in Demo 1. The fork requests a complete URL for each part and sends that part with XHR. When task B signs part 6, the browser uses B’s URL and S3 can accept it.'],
 ]);
 
 export function mount({ implementation, scenarios, scenario, upload }) {
+  const rehydrate = implementation.id === 'rehydrate';
+  const endpoint = '/a/sublimate/api/' + scenario;
+  const scope = rehydrate ? { implementation: 'rehydrate' } : {};
+  const partMiB = PART_SIZE / (1024 * 1024);
   const purpose = demoPurpose.get(implementation.id);
   const environment = ['Local HTTP fixture', 'Local MinIO'].includes(window.proofEnvironment)
     ? window.proofEnvironment : 'Fargate signing research';
   const proof = reactive({ implementation: null, key: '', requestId: '', events: [], accepted: [], promiseOutcome: null, trace: [] });
   window.proof = proof;
-  const state = reactive({ status: 'idle', progress: 0, message: '', canCancel: false, imageUrl: '', loadingImage: false });
+  const state = reactive({ status: rehydrate ? 'checking' : 'idle', savedCount: 0, restoredCount: 0, progress: 0, message: '', canCancel: false, imageUrl: '', loadingImage: false });
   const file = fixtureFile();
   const sourceUrl = URL.createObjectURL(file);
   let completedConfig;
@@ -25,7 +30,7 @@ export function mount({ implementation, scenarios, scenario, upload }) {
     state.loadingImage = true;
     try {
       const response = await fetch(config.endpoint + '/image', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: config.key }) });
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...scope, key: config.key }) });
       if (!response.ok) throw Error('Image link unavailable');
       const { url } = await response.json();
       if (!['https:', 'http:'].includes(new URL(url).protocol)) throw Error('Invalid image link');
@@ -45,27 +50,80 @@ export function mount({ implementation, scenarios, scenario, upload }) {
     cancellation = Promise.resolve().then(cancelUpload);
     try { await cancellation; } catch { state.message = 'Cleanup could not be confirmed.'; }
   }
-  async function start() {
-    if (state.status === 'uploading') return;
+  let saved;
+  async function findSaved() {
+    state.status = 'checking';
+    state.message = '';
+    try {
+      const response = await fetch(endpoint + '/resume', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scope) });
+      if (!response.ok) throw Error('Resume lookup failed');
+      saved = await response.json();
+      state.status = saved ? 'resumable' : 'idle';
+      state.savedCount = saved?.parts.length ?? 0;
+      state.restoredCount = state.savedCount;
+      state.progress = Math.round(100 * state.savedCount / PART_COUNT);
+      proof.key = saved?.key ?? '';
+      proof.requestId = saved?.requestId ?? '';
+      if (saved) {
+        state.message = 'Recovered the multipart upload from its saved receipts.';
+      }
+    } catch {
+      state.status = 'unavailable';
+      state.message = 'Could not read the saved upload.';
+    }
+  }
+  if (rehydrate) void findSaved();
+  async function discard() {
+    state.status = 'discarding';
+    try {
+      const response = await fetch(endpoint + '/abort', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...scope, key: saved.key, uploadId: saved.uploadId, requestId: saved.operationId }) });
+      if (!response.ok) throw Error('Discard failed');
+      saved = null;
+      Object.assign(state, { status: 'cancelled', savedCount: 0, restoredCount: 0, progress: 0, message: '' });
+    } catch {
+      state.status = 'unavailable';
+      state.message = 'Could not confirm the discard. Check the saved upload again.';
+    }
+  }
+  async function start(pauseAfterFive = false) {
+    const resumed = saved;
+    if (['uploading', 'paused', 'checking', 'discarding', 'unavailable'].includes(state.status)) return;
     Object.assign(proof, { implementation: null, key: '', requestId: '', events: [], accepted: [], promiseOutcome: null });
-    Object.assign(state, { status: 'uploading', progress: 0, message: '', canCancel: false, imageUrl: '', loadingImage: false });
+    Object.assign(state, { status: 'uploading', progress: resumed ? state.progress : 0, savedCount: resumed?.parts.length ?? 0,
+      restoredCount: resumed?.parts.length ?? 0, message: '', canCancel: false, imageUrl: '', loadingImage: false });
     completedConfig = null;
     cancellation = null;
     proof.trace = [];
     const trace = startTrace(implementation.label, scenario, ++run, proof.trace);
     trace('Upload started');
     try {
-      const endpoint = '/a/sublimate/api/' + scenario;
-      trace('Config requested');
-      const response = await fetch(endpoint + '/config', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      trace('Config response', { task: response.headers.get('X-Proof-Task'), status: response.status,
-        requestId: response.headers.get('X-Demo-Request-Id') });
-      if (!response.ok) throw Error('Config failed');
-      const config = await response.json();
+      let config = resumed;
+      if (!config) {
+        trace('Config requested');
+        const response = await fetch(endpoint + '/config', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scope) });
+        trace('Config response', { task: response.headers.get('X-Proof-Task'), status: response.status,
+          requestId: response.headers.get('X-Demo-Request-Id') });
+        if (!response.ok) throw Error('Config failed');
+        config = await response.json();
+      } else trace('Saved receipts restored');
       proof.key = config.key;
       proof.requestId = config.requestId;
-      const resultKey = await upload({ config, scenario, file, proof, trace,
+      const resultKey = await upload({ config, scenario, file, proof, trace, saved: resumed,
+        onSaved(number, signal) {
+          state.savedCount = number;
+          if (pauseAfterFive && number === PART_COUNT - 1) {
+            state.progress = Math.round(100 * number / PART_COUNT);
+            state.status = 'paused';
+            state.message = '30 MiB saved. It is safe to close this tab. Reopen this demo in the same browser within the 45-minute session.';
+            return new Promise((_, reject) => {
+              signal.throwIfAborted();
+              signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            });
+          }
+        },
         progress: ratio => { state.progress = Math.round(ratio * 100); },
         signed(task, partNumbers) { proof.events.push({ type: 'signed', task, partNumbers }); },
         failure(code, partNumber, task) {
@@ -86,22 +144,37 @@ export function mount({ implementation, scenarios, scenario, upload }) {
       state.progress = 100;
       state.canCancel = false;
       completedConfig = config;
+      if (resumed) {
+        state.message = resumed.parts.length * partMiB + ' MiB restored. This tab uploaded ' +
+          (PART_COUNT - resumed.parts.length) * partMiB + ' MiB to finish the same object.';
+      }
+      saved = null;
       await loadImageLink();
       state.status = 'complete';
     } catch {
       if (!proof.promiseOutcome) trace('Upload setup failed');
       if (cancellation) {
-        try { await cancellation; state.status = 'cancelled'; }
+        try {
+          await cancellation;
+          saved = null;
+          Object.assign(state, { status: 'cancelled', message: '', savedCount: 0, restoredCount: 0 });
+        }
         catch { state.status = 'failed'; state.message = 'Cleanup could not be confirmed.'; }
       } else {
         state.status = 'failed';
         if (!state.message) state.message = 'The upload could not be completed.';
+        if (rehydrate) {
+          saved = null;
+          state.message += ' Check for saved receipts before starting again.';
+        }
       }
     } finally { state.canCancel = false; }
   }
   createApp({ setup() {
     onUnmounted(() => URL.revokeObjectURL(sourceUrl));
     return () => {
+    const busy = ['checking', 'uploading', 'paused', 'discarding', 'unavailable'].includes(state.status);
+    const remainingMiB = (PART_COUNT - state.savedCount) * partMiB;
     const assignments = new Map();
     for (const event of proof.events) {
       if (event.type !== 'signed' || !event.partNumbers.length) continue;
@@ -128,15 +201,34 @@ export function mount({ implementation, scenarios, scenario, upload }) {
           location.search = params;
         } },
         Object.entries(scenarios).map(([value, s]) => h('option', { value }, s.title)))]),
-      h('div', { class: 'controls' }, [h('button', { 'data-testid': 'start', onClick: start,
-        disabled: state.status === 'uploading' }, 'Upload test image'),
-        h('button', { 'data-testid': 'cancel', class: 'secondary', onClick: cancel,
-          disabled: !state.canCancel }, 'Cancel')])]),
+      h('div', { class: 'controls' }, [
+        rehydrate && scenario === 'success' && !saved && h('button', { 'data-testid': 'handoff', disabled: busy || state.status === 'failed',
+          onClick: () => start(true) }, 'Upload five parts and pause'),
+        state.status === 'resumable'
+          ? h('button', { 'data-testid': 'resume', onClick: () => start() },
+            remainingMiB ? 'Resume last ' + remainingMiB + ' MiB' : 'Finish saved upload')
+          : h('button', { 'data-testid': 'start', onClick: () => start(),
+            disabled: busy || (rehydrate && state.status === 'failed') }, 'Upload test image'),
+        state.status === 'resumable'
+          ? h('button', { class: 'secondary', onClick: discard }, 'Discard saved upload')
+          : h('button', { 'data-testid': 'cancel', class: 'secondary', onClick: cancel,
+            disabled: !state.canCancel }, 'Cancel'),
+        rehydrate && ['unavailable', 'failed'].includes(state.status) &&
+          h('button', { class: 'secondary', onClick: findSaved }, 'Check saved upload'),
+      ])]),
+      rehydrate && h('div', { class: 'receipts' }, [
+        h('p', { 'data-testid': 'saved-parts', role: 'status' },
+          state.savedCount + ' of ' + PART_COUNT + ' parts saved · ' + state.savedCount * partMiB + ' MiB'),
+        h('ol', { 'aria-label': 'Saved part receipts' }, Array.from({ length: PART_COUNT }, (_, i) =>
+          h('li', { class: i < state.savedCount ? 'saved' : '', 'aria-label':
+            'Part ' + (i + 1) + (i < state.savedCount ? ' saved' : ' pending') }, String(i + 1)))),
+      ]),
       purpose && h('p', { class: 'scenario-description' }, purpose),
       h('p', { class: 'scenario-description' }, scenarios[scenario].description),
       h('div', { class: 'row' }, [h('label', { for: 'progress' }, 'Progress'), h('span', state.progress + '%')]),
       h('progress', { id: 'progress', 'data-testid': 'progress', max: 100, value: state.progress }),
       h('table', { 'data-testid': 'tasks' }, [
+        state.restoredCount > 0 && h('caption', 'Requests made by this tab'),
         h('thead', h('tr', ['URL issuer', 'Signed parts', 'Accepted PUTs'].map(title => h('th', { scope: 'col' }, title)))),
         h('tbody', ['A', 'B'].map(task => h('tr', [h('th', { scope: 'row' }, 'Task ' + task),
           h('td', byNumber(assignments.get(task) ?? [])),
@@ -155,6 +247,6 @@ export function mount({ implementation, scenarios, scenario, upload }) {
       ]),
       state.status === 'complete' && !state.imageUrl && !state.loadingImage && h('button', { class: 'secondary',
         onClick: () => { state.message = ''; return loadImageLink(); } }, 'Get S3 image link'),
-    ]), fixtureInspector(file, proof.trace)]);
+    ]), fixtureInspector(file, proof.trace, state.restoredCount)]);
   }; } }).mount('#app');
 }

@@ -33,14 +33,14 @@ export function startDemo([baseline, ...candidates]) {
     return;
   }
   document.title = selected.label + ' Fargate upload';
-  mount({ implementation: selected, scenarios, scenario, upload: async ({ config, file, progress, ready, signed, proof, trace }) => {
+  mount({ implementation: selected, scenarios, scenario, upload: async ({ config, file, progress, ready, signed, proof, trace, saved, onSaved }) => {
     const { default: Uploader } = await selected.load();
     const restore = observeUpload(config.endpoint, trace, signed, proof.accepted);
     try {
       const uploader = new Uploader();
       proof.implementation = selected.id;
       await uploader.setup({ endpoint: config.endpoint });
-      const result = uploader.add({ name: file.name, file, progress, warn: () => trace('Retry scheduled') });
+      const result = uploader.add({ name: file.name, file, progress, saved, onSaved, warn: () => trace('Retry scheduled') });
       ready(() => uploader.cancel());
       return await result.then(key => {
         proof.promiseOutcome = 'resolved';

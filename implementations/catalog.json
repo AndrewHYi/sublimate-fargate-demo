@@ -10,5 +10,9 @@
   {
     "id": "evaporate-patched",
     "label": "EvaporateJS Patched"
+  },
+  {
+    "id": "rehydrate",
+    "label": "Rehydrate"
   }
 ]

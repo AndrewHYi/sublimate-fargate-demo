@@ -27,13 +27,14 @@ const putLabels = new Map([
 ]);
 
 const BytePreview = {
-  props: ['file', 'rows'],
+  props: ['file', 'rows', 'restoredCount'],
   setup(props) {
     const samples = shallowRef([]);
     const readError = ref(false);
     const selected = ref(0);
     const partStates = computed(() => {
-      const states = Array(PART_COUNT).fill(props.rows.length ? 'Waiting' : 'Ready');
+      const states = Array.from({ length: PART_COUNT }, (_, i) =>
+        i < props.restoredCount ? 'Saved' : props.rows.length ? 'Waiting' : 'Ready');
       for (const { action, part, status } of props.rows) {
         if (!part) continue;
         if (action === 'S3 PUT response') {
@@ -123,8 +124,8 @@ const DeveloperTrace = {
   },
 };
 
-export function fixtureInspector(file, rows) {
+export function fixtureInspector(file, rows, restoredCount = 0) {
   return h('aside', { class: 'upload-inspector', 'aria-label': 'Fixture and upload inspector' }, [
-    h(BytePreview, { file, rows }), h(DeveloperTrace, { rows }),
+    h(BytePreview, { file, rows, restoredCount }), h(DeveloperTrace, { rows }),
   ]);
 }
