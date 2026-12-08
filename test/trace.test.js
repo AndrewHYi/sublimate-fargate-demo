@@ -22,6 +22,7 @@ test('API logs correlate responses without retaining private request or response
     const requestId = response.headers.get('X-Demo-Request-Id');
     assert.match(requestId, /^[0-9a-f-]{36}$/);
     assert.equal(response.status, status);
+    assert.equal(response.headers.get('Access-Control-Allow-Origin'), null);
     assert.equal(rows.at(-1).elapsedMs >= 0, true);
     assert.deepEqual(rows.at(-1), {event: 'upload-api', demo: 'demo', scenario: 'cross', task: 'B',
       action, requestId, status, elapsedMs: rows.at(-1).elapsedMs});
