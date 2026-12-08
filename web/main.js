@@ -2,8 +2,8 @@ import { observeUpload } from './trace.js';
 import { mount } from './ui.js';
 
 const scenarios = {
-  success: { title: 'Task A and task B', description: 'Behind the load balancer, either task can sign a part. The browser uses the complete URL returned by that task for its PUT.' },
-  cancel: { title: 'Cancel during upload', description: 'Cancel the fixture while parts are in flight. The server aborts the multipart upload.' },
+  success: { title: 'Task A and task B', description: 'When task B signs part 6, its presigned URL carries both B’s credentials and B’s signature. The browser uses that URL to upload directly to S3.' },
+  cancel: { title: 'Cancel during upload', description: 'Each signing task issues a complete S3 URL with its own credentials and signature. Cancel while a part is in flight to see the server abort the multipart upload.' },
 };
 
 export function startDemo([baseline, ...candidates]) {
