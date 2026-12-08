@@ -36,7 +36,7 @@ jobs:
           npm install --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP"/sublimate-demo-ferrumist-*.tgz
           node --input-type=module -e "import Uploader from '@sublimate-demo/ferrumist'; await new Uploader().setup({endpoint:'/upload'})"
       - name: Save the canonical Linux x64 browser module
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ferrumist-linux-x64
           path: packages/ferrumist/pkg/index.js
