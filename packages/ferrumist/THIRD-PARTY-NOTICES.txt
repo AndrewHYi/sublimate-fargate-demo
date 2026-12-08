@@ -1,5 +1,6 @@
 Rust standard library and locked Rust dependencies
-https://github.com/rust-lang/rust/blob/1.100.0/COPYRIGHT-library.html
+https://github.com/rust-lang/rust/blob/1.100.0/LICENSE-MIT
+Full Rust library notices ship in share/doc/rust/COPYRIGHT-library.html in the pinned toolchain.
 
 bumpalo 3.20.4
 

@@ -30,12 +30,24 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
           ./build.sh
-          git diff --exit-code -- pkg/index.js
           npm pack --pack-destination "$RUNNER_TEMP"
           mkdir "$RUNNER_TEMP/ferrumist-consumer"
           cd "$RUNNER_TEMP/ferrumist-consumer"
           npm install --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP"/sublimate-demo-ferrumist-*.tgz
           node --input-type=module -e "import Uploader from '@sublimate-demo/ferrumist'; await new Uploader().setup({endpoint:'/upload'})"
+      - name: Save the canonical Linux x64 browser module
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ferrumist-linux-x64
+          path: packages/ferrumist/pkg/index.js
+          if-no-files-found: error
+          retention-days: 7
+      - name: Check the committed module against the Rust build
+        run: |
+          git diff --quiet -- packages/ferrumist/pkg/index.js || {
+            echo "The module differs. Download ferrumist-linux-x64 from this run and update packages/ferrumist/pkg/index.js." >&2
+            exit 1
+          }
       - run: npm test
       - run: npm run build
       - run: npx --no-install playwright install --with-deps chromium

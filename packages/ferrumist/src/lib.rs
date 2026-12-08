@@ -125,7 +125,9 @@ pub async fn upload(
     if result.is_err() {
         post::<Value>(&endpoint, "abort", &identity, None)
             .await
-            .map_err(|_| error("Upload failed and backend abort could not be confirmed"))?;
+            .map_err(|_| {
+                error("Upload outcome is uncertain: backend abort could not be confirmed")
+            })?;
     }
     result
 }

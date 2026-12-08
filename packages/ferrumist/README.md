@@ -18,7 +18,7 @@ cancelButton.onclick = () => uploader.cancel();
 const key = await result;
 ```
 
-One instance accepts one active nonempty browser File at a time. Parts are 6 MiB, up to 10,000 per file. Progress advances after each accepted PUT. Each request gets one attempt. Upload failure or cancellation triggers backend cleanup. The add promise rejects after abort, and a failed cleanup also rejects cancel(). If completion has already been sent, cancellation waits for its result. The fixture tests cover a signer handoff and cancellation within one browser session.
+One instance accepts one active nonempty browser File at a time. Parts are 6 MiB, up to 10,000 per file. Progress advances after each accepted PUT. Each part PUT gets one attempt. If the completion response is lost or transiently fails, Rust resends the same completion manifest once so the backend can confirm an already committed object. Upload failure or cancellation triggers backend cleanup. The add promise rejects after abort, and a failed cleanup also rejects cancel(). If completion has already been sent, cancellation waits for its result. If both confirmation and cleanup fail, the caller must reconcile the object with the backend. The fixture tests cover a signer handoff and cancellation within one browser session.
 
 ## Build and test
 
@@ -33,10 +33,19 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ./build.sh
-git diff --exit-code -- pkg/index.js
 cd ../..
 npm test
 npm run test:browser
 ```
 
 Contributors edit `src/lib.rs`, `src/http.rs` and `src/adapter.js`. Commit the rebuilt `pkg/index.js` and Cargo.lock with source or dependency changes. Update THIRD-PARTY-NOTICES.txt when locked licenses change. CI checks the packed consumer import and recompiles the distributed module. Chromium tests verify Wasm instantiation, the actual signer batches, S3 responses, and abort behavior. [Contributing](../../CONTRIBUTING.md) · [Security reporting](../../SECURITY.md) · [Rust fetch bindings](https://wasm-bindgen.github.io/wasm-bindgen/examples/fetch.html)
+
+The canonical distributable is built on Ubuntu 24.04 x86-64 with the pinned tools. Other host architectures can produce working Wasm with different bytes. To update the canonical file from any development machine, open a PR with the source changes and use the verified artifact from that revision’s CI run:
+
+```sh
+# From the demo repository root. Use the run ID for your own PR revision.
+gh run download RUN_ID --name ferrumist-linux-x64 --dir packages/ferrumist/pkg
+git add packages/ferrumist/pkg/index.js
+```
+
+Push the canonical file with the PR. CI checks that a fresh Linux build matches it byte for byte.

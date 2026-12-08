@@ -28,18 +28,46 @@ pub(crate) async fn post<T: DeserializeOwned>(
     init.set_headers_headers(&headers);
     init.set_signal(signal);
     init.set_body(&body.to_string().into());
-    let response = fetch(&format!("{endpoint}/{action}"), &init).await?;
+    let url = format!("{endpoint}/{action}");
+    let send = || send_json(&url, &init, action);
+    let result = match send().await {
+        // Completing this manifest is idempotent. A lost reply can conceal a committed object.
+        Err(PostFailure::Unconfirmed(_)) if action == "complete" => send().await,
+        other => other,
+    };
+    result.map_err(|failure| match failure {
+        PostFailure::Rejected(cause) | PostFailure::Unconfirmed(cause) => cause,
+    })
+}
+
+enum PostFailure {
+    Rejected(JsValue),
+    Unconfirmed(JsValue),
+}
+
+async fn send_json<T: DeserializeOwned>(
+    url: &str,
+    init: &RequestInit,
+    action: &str,
+) -> Result<T, PostFailure> {
+    use PostFailure::{Rejected, Unconfirmed};
+    let response = fetch(url, init).await.map_err(Unconfirmed)?;
     if !response.ok() {
-        return Err(error(&format!(
-            "{action} returned HTTP {}",
-            response.status()
-        )));
+        let status = response.status();
+        let cause = error(&format!("{action} returned HTTP {status}"));
+        return Err(if matches!(status, 408 | 429 | 500..=599) {
+            Unconfirmed(cause)
+        } else {
+            Rejected(cause)
+        });
     }
-    let text = JsFuture::from(response.text()?)
-        .await?
+    let text = JsFuture::from(response.text().map_err(Unconfirmed)?)
+        .await
+        .map_err(Unconfirmed)?
         .as_string()
         .unwrap_or_default();
-    serde_json::from_str(&text).map_err(|_| error(&format!("Invalid {action} response")))
+    serde_json::from_str(&text)
+        .map_err(|_| Unconfirmed(error(&format!("Invalid {action} response"))))
 }
 
 pub(crate) async fn put(

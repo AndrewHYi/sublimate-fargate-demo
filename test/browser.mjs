@@ -22,13 +22,18 @@ const viewport = { width: 1000, height: 760 };
 
 const catalog = JSON.parse(await readFile(new URL('../dist/implementations.json', import.meta.url)));
 const baseline = { id: 'sublimate', label: 'Sublimate' };
-const cases = (recording ? [baseline] : [baseline, ...catalog]).flatMap(implementation =>
-  (implementation === baseline && !recording ? ['success', 'cancel', 'retry'] : ['success', 'cancel'])
-    .map(name => ({ implementation, name })));
+const cases = (recording ? [baseline] : [baseline, ...catalog]).flatMap(implementation => {
+  const names = ['success', 'cancel'];
+  if (!recording && implementation === baseline) names.push('retry');
+  if (!recording && implementation.id === 'ferrumist') names.push('lost-completion');
+  return names.map(name => ({ implementation, name }));
+});
 
 for (const { implementation, name } of cases) test('built Vue app and SDK URLs in Chromium: ' + implementation.id + ' ' + name, { timeout: 45_000 }, async t => {
   const exerciseRetry = name === 'retry';
-  const scenario = exerciseRetry ? 'success' : name;
+  const lostCompletion = name === 'lost-completion';
+  const scenario = exerciseRetry || lostCompletion ? 'success' : name;
+  const completionRequests = [];
   let retrySent = false;
   const s3 = storage();
   const apps = {};
@@ -70,6 +75,14 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
       const request = route.request();
       const url = new URL(request.url());
       if (url.origin === origin) {
+        if (lostCompletion && url.pathname.endsWith('/complete')) {
+          completionRequests.push(request.postDataJSON());
+          if (completionRequests.length === 1) {
+            const committed = await route.fetch();
+            assert.equal(committed.status(), 200);
+            return route.abort('connectionreset');
+          }
+        }
         if (url.pathname.startsWith('/a/sublimate/implementations/')) {
           loadedModules.push(url.pathname);
           if (url.pathname !== selectedModule) return route.fulfill({ contentType: 'text/javascript',
@@ -226,6 +239,11 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
       assert.equal(s3.objects.get(key).ContentLength, FILE_SIZE);
       const hash = createHash('sha256');
       const completion = s3.sent.find(c => c.type === 'CompleteMultipartUploadCommand' && c.input.Key === key);
+      if (lostCompletion) {
+        assert.equal(completionRequests.length, 2);
+        assert.deepEqual(completionRequests[0], completionRequests[1]);
+        assert.equal(s3.sent.filter(c => c.type === 'CompleteMultipartUploadCommand').length, 1);
+      }
       const manifest = completion.input.MultipartUpload.Parts;
       assert.deepEqual(manifest.map(p => p.PartNumber), [1, 2, 3, 4, 5, 6]);
       for (const { PartNumber, ETag, ChecksumSHA256 } of manifest) {
