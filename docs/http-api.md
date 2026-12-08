@@ -7,7 +7,7 @@ In this demo, `POST /a/sublimate/api/success/config` or `POST /a/sublimate/api/c
 | Operation | JSON request | HTTP 200 JSON response |
 | --- | --- | --- |
 | `POST <endpoint>/start` | `{"requestId":"…","name":"fixture.bin","size":37748736,"partSize":6291456}` | `{"uploadId":"…","key":"…"}` |
-| `POST <endpoint>/sign` | `{"requestId":"…","uploadId":"…","key":"…","partNumbers":[1,2,3,4,5]}` | `{"urls":[{"partNumber":1,"url":"…"},…]}` |
+| `POST <endpoint>/sign` | `{"requestId":"…","uploadId":"…","key":"…","partNumbers":[1,2,3,4,5]}` | `{"urls":[{"partNumber":1,"url":"…","checksumSHA256":"…"},…]}` |
 | `POST <endpoint>/complete` | `{"requestId":"…","uploadId":"…","key":"…","parts":[{"partNumber":1,"etag":"\"opaque-tag\""},…]}` | `{"key":"…"}` |
 | `POST <endpoint>/abort` | `{"requestId":"…","uploadId":"…","key":"…"}` or `{"requestId":"…","name":"fixture.bin"}` | `{}` |
 
@@ -19,7 +19,9 @@ Allocate a server-owned key and persist the upload ID, file size, part size and 
 
 Authorize the exact key and upload ID before issuing a distinct URL for each requested part number. Accept one to five unique, one-based numbers within the file’s part count. The proof task that receives part six returns an HTTP 307 to the B route when needed. The browser follows the redirect and B answers with its own SDK-presigned URLs. Each successful API response includes `X-Proof-Task` for attribution.
 
-The browser makes a binary PUT to each URL before it expires. Preserve the opaque query string and the response’s ETag, including quotation marks. Permit the application origin and PUT in bucket CORS and expose the ETag response header. The demo URLs last 120 seconds and include the expected part SHA-256 in their signed query. A retried batch can use fresh URLs. Keep presigned URLs out of logs and evidence. [S3 UploadPart](https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPart.html)
+The browser makes a binary PUT to each URL before it expires. Each descriptor can include `checksumSHA256`, the standard base64 encoding of the part’s 32-byte SHA-256 digest. When present, send that value verbatim in the `x-amz-checksum-sha256` request header. The proof backend supplies it for every part, and signs that header with the SDK’s `unhoistableHeaders` option. This allows S3 to validate the checksum when it receives the part. [S3 UploadPart](https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPart.html)
+
+Permit the application origin, PUT and the checksum request header in bucket CORS. Expose the ETag response header. Preserve the issued URL and the returned ETag, including quotation marks. The demo URLs last 120 seconds. On expiry, use the URL and checksum from the fresh descriptor together. Keep presigned URLs out of logs and evidence.
 
 ### Complete
 

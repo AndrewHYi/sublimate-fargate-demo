@@ -87,10 +87,17 @@ export function uploadRoutes({ s3, config, sessions, presign = getSignedUrl }) {
         response.setHeader('Location', '/' + target.toLowerCase() + '/sublimate/api/' + state.scenario + '/sign');
         return {};
       }
-      return { urls: await Promise.all(ns.map(async partNumber => ({
-        partNumber, url: await presign(s3, new UploadPartCommand({ ...base, UploadId: state.uploadId,
-          PartNumber: partNumber, ChecksumSHA256: checksums[partNumber - 1] }), { expiresIn: 120 }),
-      }))) };
+      const urls = await Promise.all(ns.map(async partNumber => {
+        const checksumSHA256 = checksums[partNumber - 1];
+        const command = new UploadPartCommand({
+          ...base, UploadId: state.uploadId, PartNumber: partNumber, ChecksumSHA256: checksumSHA256,
+        });
+        const url = await presign(s3, command, {
+          expiresIn: 120, unhoistableHeaders: new Set(['x-amz-checksum-sha256']),
+        });
+        return { partNumber, url, checksumSHA256 };
+      }));
+      return { urls };
     }
     if (action === 'abort') {
       requireCondition(state.status !== 'complete', 409, 'Upload already completed');

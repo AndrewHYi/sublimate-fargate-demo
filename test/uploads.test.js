@@ -60,9 +60,13 @@ test('local fixture hash and A/B SDK signatures bind the permitted part and chec
   const url = new URL(final.body.urls[0].url);
   assert.equal(final.headers.get('X-Proof-Task'), 'B'); assert.equal(url.searchParams.get('partNumber'), '6');
   assert.ok(url.searchParams.get('X-Amz-Credential').startsWith('local-B/'));
-  assert.equal(url.searchParams.get('x-amz-checksum-sha256'),
-    createHash('sha256').update(fixturePart(6)).digest('base64'));
-  assert.equal(url.searchParams.get('X-Amz-Expires'), '120');
+  for (const row of [...first.body.urls, ...final.body.urls]) {
+    const params = new URL(row.url).searchParams;
+    assert.equal(params.get('X-Amz-Expires'), '120');
+    assert.ok(params.get('X-Amz-SignedHeaders').split(';').includes('x-amz-checksum-sha256'));
+    assert.equal(params.has('x-amz-checksum-sha256'), false);
+    assert.equal(row.checksumSHA256, createHash('sha256').update(fixturePart(row.partNumber)).digest('base64'));
+  }
   const complete = { ...id, parts: validParts };
   assert.deepEqual((await post('complete', complete)).body, { key: id.key });
   assert.deepEqual((await post('complete', complete)).body, { key: id.key });
