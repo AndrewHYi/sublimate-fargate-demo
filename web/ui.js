@@ -3,7 +3,13 @@ import { fixtureInspector } from './inspector.js';
 import { startTrace } from './trace.js';
 import { fixtureFile } from '../fixture.js';
 
+const demoPurpose = new Map([
+  ['sublimate', 'Demo 2 demonstrates the signing fix that Serial Fetch reuses in Demo 3. Sublimate requests URLs in batches of up to five, uploads up to five parts in parallel with XHR, and retries transient failures.'],
+  ['serial-fetch', 'Demo 3 swaps Sublimate for Serial Fetch to test another uploader with the same signing fix as Demo 2. Serial Fetch requests one URL, uploads that part with fetch, and waits for S3 before requesting the next. Each part gets one attempt.'],
+]);
+
 export function mount({ implementation, scenarios, scenario, upload }) {
+  const purpose = demoPurpose.get(implementation.id);
   const environment = ['Local HTTP fixture', 'Local MinIO'].includes(window.proofEnvironment)
     ? window.proofEnvironment : 'Fargate signing research';
   const proof = reactive({ implementation: null, key: '', requestId: '', events: [], accepted: [], promiseOutcome: null, trace: [] });
@@ -83,6 +89,7 @@ export function mount({ implementation, scenarios, scenario, upload }) {
     return h('main', [h('div', { class: 'upload-workspace' }, [
       h('header', [h('p', { class: 'project' }, environment),
         h('h1', { 'data-testid': 'implementation', 'data-implementation': implementation.id }, implementation.label + ' upload'),
+        purpose && h('p', purpose),
         h('p', scenarios[scenario].description)]),
       h('div', { class: 'setup' }, [h('div', [h('label', { for: 'scenario' }, 'Scenario'),
       h('select', { id: 'scenario', value: scenario, disabled: state.status === 'uploading',

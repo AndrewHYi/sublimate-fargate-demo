@@ -39,6 +39,8 @@ Build with `npm run build` and serve with `npm start`. Set `TASK_ID` to `A` or `
 
 ## Try another implementation
 
-The default demo uses the pinned Sublimate library. **Serial Fetch** uses independent native fetch code and signs one part at a time. Select a module in the demo navigation, or open `/a/sublimate/?scenario=success&implementation=serial-fetch`.
+**Demo 2 (Sublimate)** shows how the browser can finish the upload when the load balancer switches signing tasks. Each task returns a complete presigned S3 URL with its own credentials and signature. Sublimate requests up to five URLs at once, uploads up to five parts in parallel with XHR, and retries transient failures.
+
+**Demo 3 (Serial Fetch)** keeps that signing API and swaps the browser uploader. It requests one URL, uploads that part with native `fetch()`, then waits for S3 before requesting the next. Each part gets one attempt. Select **Serial Fetch** in the navigation to see an independently written uploader run against the same fixture, Fargate tasks, and integration tests.
 
 Run `node scripts/add-implementation.mjs team-uploader "Team uploader"` to scaffold an editable candidate and register it. The parent harness runs success and cancellation against the pinned catalog, verifies real storage responses and records results per implementation. [Contributor walkthrough](https://github.com/AndrewHYi/nr-fargate-lb-sign-research/blob/main/docs/add-an-implementation.md)
