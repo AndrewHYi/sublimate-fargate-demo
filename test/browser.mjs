@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -20,7 +20,13 @@ const recording = process.argv.includes('--record-local');
 const destination = fileURLToPath(new URL('../recordings/local/', import.meta.url));
 const viewport = { width: 1000, height: 760 };
 
-for (const name of recording ? ['success', 'cancel'] : ['success', 'cancel', 'retry']) test('built Vue app and SDK URLs in Chromium: ' + name, { timeout: 45_000 }, async t => {
+const catalog = JSON.parse(await readFile(new URL('../dist/implementations.json', import.meta.url)));
+const baseline = { id: 'sublimate', label: 'Sublimate' };
+const cases = (recording ? [baseline] : [baseline, ...catalog]).flatMap(implementation =>
+  (implementation === baseline && !recording ? ['success', 'cancel', 'retry'] : ['success', 'cancel'])
+    .map(name => ({ implementation, name })));
+
+for (const { implementation, name } of cases) test('built Vue app and SDK URLs in Chromium: ' + implementation.id + ' ' + name, { timeout: 45_000 }, async t => {
   const exerciseRetry = name === 'retry';
   const scenario = exerciseRetry ? 'success' : name;
   let retrySent = false;
@@ -55,16 +61,30 @@ for (const name of recording ? ['success', 'cancel'] : ['success', 'cancel', 're
   let error;
   const parts = new Map();
   const heldParts = new Set();
+  const loadedModules = [];
+  const selectedModule = '/a/sublimate/implementations/' + implementation.id + '.js';
+  let confirmHeld;
+  const putHeld = new Promise(resolve => { confirmHeld = resolve; });
   await page.route('**/*', async route => {
     try {
       const request = route.request();
       const url = new URL(request.url());
-      if (url.origin === origin) return route.continue();
+      if (url.origin === origin) {
+        if (url.pathname.startsWith('/a/sublimate/implementations/')) {
+          loadedModules.push(url.pathname);
+          if (url.pathname !== selectedModule) return route.fulfill({ contentType: 'text/javascript',
+            body: 'throw new Error("An unselected implementation was evaluated");' });
+        }
+        return route.continue();
+      }
       assert.equal(url.origin, 'https://proof-bucket.s3.us-east-1.amazonaws.com');
       const n = Number(url.searchParams.get('partNumber'));
-      const task = n === 6 ? 'B' : 'A';
+      const task = issued.get(url.href);
+      assert.ok(task === 'A' || task === 'B', 'browser PUT must use the exact URL from the issuing task');
+      if (implementation === baseline || n === 6) assert.equal(task, n === 6 ? 'B' : 'A');
       assert.equal(request.method(), 'PUT');
-      assert.equal(issued.get(url.href), task, 'browser PUT must use the exact URL from the issuing task');
+      if (implementation === baseline) assert.equal(request.resourceType(), 'xhr');
+      if (implementation.id === 'serial-fetch') assert.equal(request.resourceType(), 'fetch');
       assert.ok(url.searchParams.get('X-Amz-Credential').startsWith('local-' + task + '/'));
       assert.ok(url.searchParams.get('X-Amz-Security-Token') === 'token-' + task);
       if (exerciseRetry && n === 3 && !retrySent) {
@@ -74,6 +94,7 @@ for (const name of recording ? ['success', 'cancel'] : ['success', 'cancel', 're
       }
       if (scenario === 'cancel' && n > 1) {
         heldParts.add(n);
+        confirmHeld();
         await hold;
         return route.abort().catch(() => {});
       }
@@ -81,7 +102,7 @@ for (const name of recording ? ['success', 'cancel'] : ['success', 'cancel', 're
       assert.equal(bytes.length, PART_SIZE);
       assert.ok(url.searchParams.get('X-Amz-SignedHeaders').split(';').includes('x-amz-checksum-sha256'));
       assert.equal(await request.headerValue('x-amz-checksum-sha256'), createHash('sha256').update(bytes).digest('base64'));
-      parts.set(n, bytes);
+      parts.set(n, { bytes, task });
       const etag = '"' + createHash('md5').update(bytes).digest('hex') + '"';
       if (recording) await delay(450); // Uniform fixture response latency makes in-flight PUTs readable.
       await route.fulfill({ status: 200, headers: { 'Access-Control-Allow-Origin': origin, 'Access-Control-Expose-Headers': 'ETag',
@@ -94,6 +115,8 @@ for (const name of recording ? ['success', 'cancel'] : ['success', 'cancel', 're
   });
   await page.addInitScript(() => {
     window.proofEnvironment = 'Local HTTP fixture';
+    window.originalFetch = window.fetch;
+    window.originalOpen = XMLHttpRequest.prototype.open;
     const slice = File.prototype.slice;
     let fixture;
     window.fixtureSlices = { sameFile: true, preview: 0, upload: 0 };
@@ -107,7 +130,9 @@ for (const name of recording ? ['success', 'cancel'] : ['success', 'cancel', 're
       return slice.call(this, start, end, ...args);
     };
   });
-  await page.goto(origin + '/a/sublimate/?scenario=' + scenario);
+  const query = new URLSearchParams({ scenario });
+  if (implementation !== baseline) query.set('implementation', implementation.id);
+  await page.goto(origin + '/a/sublimate/?' + query);
   await page.getByText('Local HTTP fixture', { exact: true }).waitFor();
   let scratch;
   if (recording) {
@@ -123,6 +148,7 @@ for (const name of recording ? ['success', 'cancel'] : ['success', 'cancel', 're
         new URL(r.url()).searchParams.get('partNumber') === '1' && r.ok());
       await page.getByTestId('start').click();
       await firstPut;
+      await putHeld;
       await page.waitForFunction(() => window.proof.accepted.some(p => p.partNumber === 1));
       if (recording) await delay(900);
       await page.getByTestId('cancel').click();
@@ -130,11 +156,15 @@ for (const name of recording ? ['success', 'cancel'] : ['success', 'cancel', 're
     await page.waitForFunction(() => ['failed', 'cancelled', 'complete'].includes(
       document.querySelector('[data-testid=status]').textContent), undefined, { timeout: 20_000 });
     if (error) throw error;
+    assert.deepEqual(loadedModules, [selectedModule]);
+    assert.equal(await page.getByTestId('implementation').getAttribute('data-implementation'), implementation.id);
+    assert.equal(await page.evaluate(() => window.proof.implementation), implementation.id);
+    assert.ok(await page.evaluate(() => window.fetch === window.originalFetch && XMLHttpRequest.prototype.open === window.originalOpen));
     const { key, events, accepted, promiseOutcome } = await page.evaluate(() => JSON.parse(JSON.stringify(window.proof)));
     const rows = await page.evaluate(() => window.proof.trace);
     const eventsTable = page.getByRole('table', { name: 'Upload events' });
     assert.deepEqual(await eventsTable.locator('tbody tr td:nth-child(2)').allTextContents(), rows.map(row => row.action));
-    assert.deepEqual(await Promise.all(consoleRows), rows.map(row => ({ demo: 'Sublimate', scenario, ...row })));
+    assert.deepEqual(await Promise.all(consoleRows), rows.map(row => ({ demo: implementation.label, scenario, ...row })));
     assert.ok(rows.every((row, i) => row.run === 1 && (!i || rows[i - 1].elapsedMs <= row.elapsedMs)));
     const slices = await page.evaluate(() => window.fixtureSlices);
     assert.equal(slices.sameFile, true);
@@ -153,8 +183,12 @@ for (const name of recording ? ['success', 'cancel'] : ['success', 'cancel', 're
     assert.ok(rows.some(row => row.action === 'API start response' && row.task === 'A' && row.status === 200));
     const puts = rows.filter(row => row.action === 'S3 PUT response');
     const acceptedRows = puts.filter(row => row.status === 200).sort((a, b) => a.part - b.part);
-    assert.deepEqual(acceptedRows.map(({ task, part }) => [task, part]), Array.from({ length: scenario === 'success' ? 6 : 1 },
-      (_, i) => [i === 5 ? 'B' : 'A', i + 1]));
+    const receipts = [...parts].sort(([a], [b]) => a - b).map(([partNumber, { task }]) => ({ task, partNumber, status: 200 }));
+    assert.deepEqual(acceptedRows.map(({ task, part, status }) => ({ task, partNumber: part, status })), receipts);
+    assert.deepEqual(accepted.sort((a, b) => a.partNumber - b.partNumber), receipts);
+    for (const { task, partNumber } of receipts) {
+      assert.ok(events.some(event => event.type === 'signed' && event.task === task && event.partNumbers.includes(partNumber)));
+    }
     assert.ok(rows.some(row => row.action === 'API ' + (scenario === 'success' ? 'complete' : 'abort') + ' response' &&
       row.task === 'A' && row.status === 200));
     assert.equal(rows.at(-1).action, 'Upload promise ' + promiseOutcome);
@@ -172,17 +206,19 @@ for (const name of recording ? ['success', 'cancel'] : ['success', 'cancel', 're
     assert.equal(s3.uploads.size, 0);
     if (scenario === 'success') {
       assert.equal(promiseOutcome, 'resolved');
-      assert.deepEqual(events, [{ type: 'signed', task: 'A', partNumbers: [1,2,3,4,5] },
-        { type: 'signed', task: 'B', partNumbers: [6] }]);
-      assert.deepEqual(accepted.sort((a, b) => a.partNumber - b.partNumber), Array.from({ length: 6 }, (_, i) =>
-        ({ task: i === 5 ? 'B' : 'A', partNumber: i + 1, status: 200 })));
+      if (implementation === baseline)
+        assert.deepEqual(events, [{ type: 'signed', task: 'A', partNumbers: [1,2,3,4,5] },
+          { type: 'signed', task: 'B', partNumbers: [6] }]);
+      assert.deepEqual(receipts.map(part => part.partNumber), [1, 2, 3, 4, 5, 6]);
+      assert.ok(receipts.some(part => part.task === 'A'));
+      assert.equal(receipts[5].task, 'B');
       assert.equal(s3.objects.get(key).ContentLength, FILE_SIZE);
       const hash = createHash('sha256');
       const completion = s3.sent.find(c => c.type === 'CompleteMultipartUploadCommand' && c.input.Key === key);
       const manifest = completion.input.MultipartUpload.Parts;
       assert.deepEqual(manifest.map(p => p.PartNumber), [1, 2, 3, 4, 5, 6]);
       for (const { PartNumber, ETag, ChecksumSHA256 } of manifest) {
-        const bytes = parts.get(PartNumber);
+        const { bytes } = parts.get(PartNumber);
         assert.equal(ETag, '"' + createHash('md5').update(bytes).digest('hex') + '"');
         assert.equal(ChecksumSHA256, createHash('sha256').update(bytes).digest('base64'));
         hash.update(bytes);
@@ -193,7 +229,7 @@ for (const name of recording ? ['success', 'cancel'] : ['success', 'cancel', 're
       verified = ['SHA-256 matched across all six received PUT bodies', digest];
     } else {
       assert.equal(promiseOutcome, 'rejected');
-      assert.deepEqual(accepted, [{ task: 'A', partNumber: 1, status: 200 }]);
+      assert.deepEqual(receipts.map(part => part.partNumber), [1]);
       assert.ok(heldParts.size > 0);
       assert.ok(s3.sent.some(c => c.type === 'AbortMultipartUploadCommand' && c.input.Key === key));
       assert.equal(s3.objects.has(key), false);
@@ -215,4 +251,69 @@ for (const name of recording ? ['success', 'cancel'] : ['success', 'cancel', 're
       await rename(join(scratch, scenario + '.webm'), join(destination, scenario + '.webm'));
     }
   } finally { release(); }
+});
+
+async function demoPage(t, route) {
+  const server = proofServer({ demo: 'sublimate', task: 'A', scenarios: ['success', 'cancel'], route });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(done => server.close(done)));
+  const root = 'http://127.0.0.1:' + server.address().port + '/a/sublimate/';
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  return { root, page: await browser.newPage() };
+}
+
+if (!recording) test('implementation catalog, navigation and explicit selection in Chromium', async t => {
+  const { root, page } = await demoPage(t);
+  const response = await fetch(root + 'implementations.json');
+  assert.equal(response.headers.get('Access-Control-Allow-Origin'), '*');
+  assert.match(response.headers.get('Content-Type'), /^application\/json/);
+  assert.deepEqual(await response.json(), catalog);
+  assert.equal((await fetch(root)).headers.get('Access-Control-Allow-Origin'), null);
+  assert.equal((await fetch(root + 'implementations/missing.js')).status, 404);
+  assert.equal((await fetch(root + 'implementations/sublimate.js')).headers.get('Access-Control-Allow-Origin'), null);
+  await page.goto(root);
+  const nav = page.getByRole('navigation', { name: 'Demo apps' });
+  const current = nav.locator('[aria-current=page]');
+  assert.equal(await current.innerText(), 'After · Sublimate');
+  for (const { id, label } of catalog) {
+    await nav.locator('a[data-implementation="' + id + '"]').click();
+    assert.equal(await current.innerText(), label);
+    assert.equal(await page.getByTestId('implementation').getAttribute('data-implementation'), id);
+    const scenario = await page.locator('#scenario').inputValue() === 'success' ? 'cancel' : 'success';
+    await page.locator('#scenario').selectOption(scenario);
+    await page.waitForURL(root + '?scenario=' + scenario + '&implementation=' + id);
+    assert.equal(await page.getByTestId('implementation').innerText(), label + ' upload');
+  }
+  await page.goto(root + '?implementation=sublimate');
+  assert.equal(await page.getByTestId('implementation').getAttribute('data-implementation'), 'sublimate');
+  for (const query of ['implementation=missing', 'implementation=', 'implementation=sublimate&implementation=sublimate']) {
+    await page.goto(root + '?' + query);
+    await page.getByRole('heading', { name: 'Unknown upload implementation' }).waitFor();
+    assert.equal(await page.getByTestId('start').count(), 0);
+    assert.equal(await current.count(), 0);
+  }
+});
+
+if (!recording) test('a resolved add promise must return the configured object key', async t => {
+  const { root, page } = await demoPage(t, () => ({ key: 'expected-key', endpoint: '/a/sublimate/api/success' }));
+  await page.route(root + 'implementations/sublimate.js', route => route.fulfill({
+    contentType: 'text/javascript',
+    body: `export default class {
+      setup() {}
+      async add() { return 'private-unexpected-value'; }
+      cancel() {}
+    }`,
+  }));
+  const consoleOutput = [];
+  page.on('console', message => consoleOutput.push(message.text()));
+  await page.goto(root);
+  await page.getByTestId('start').click();
+  await page.getByTestId('outcome').getByText('resolved', { exact: true }).waitFor();
+  assert.equal(await page.getByTestId('status').innerText(), 'failed');
+  assert.equal(await page.getByTestId('key').innerText(), 'expected-key');
+  assert.ok(await page.getByText('The uploader returned an unexpected object key.').isVisible());
+  const proof = await page.evaluate(() => JSON.stringify(window.proof));
+  assert.doesNotMatch(proof + await page.locator('body').innerText() + consoleOutput.join(' '), /private-unexpected-value/);
 });

@@ -31,7 +31,7 @@ export function proofServer({ demo, task, scenarios, route, log = console.info }
   const operations = new Set(['config', 'start', 'sign', 'complete', 'abort']);
   const prefix = '/' + task.toLowerCase() + '/' + demo + '/';
   const assets = new Map([['', ['index.html', 'text/html']], ['app.js', ['app.js', 'text/javascript']],
-    ['style.css', ['style.css', 'text/css']]]);
+    ['style.css', ['style.css', 'text/css']], ['implementations.json', ['implementations.json', 'application/json']]]);
   return createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Proof-Task', task);
@@ -42,8 +42,16 @@ export function proofServer({ demo, task, scenarios, route, log = console.info }
       if (request.method === 'GET' && path === '/healthz') return response.end('ok');
       requireCondition(path.startsWith(prefix), 404, 'Unknown route');
       const relative = path.slice(prefix.length);
-      if (request.method === 'GET' && assets.has(relative)) {
-        const [name, type] = assets.get(relative);
+      let asset = assets.get(relative);
+      if (request.method === 'GET' && relative.startsWith('implementations/')) {
+        const catalog = JSON.parse(await readFile(new URL('../dist/implementations.json', import.meta.url), 'utf8'));
+        const names = ['sublimate', ...catalog.map(entry => entry.id)];
+        requireCondition(names.some(id => relative === 'implementations/' + id + '.js'), 404, 'Unknown implementation');
+        asset = [relative, 'text/javascript'];
+      }
+      if (request.method === 'GET' && asset) {
+        const [name, type] = asset;
+        if (name === 'implementations.json') response.setHeader('Access-Control-Allow-Origin', '*');
         response.setHeader('Content-Type', type + '; charset=utf-8');
         return response.end(await readFile(new URL('../dist/' + name, import.meta.url)));
       }

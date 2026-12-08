@@ -3,12 +3,10 @@ import { fixtureInspector } from './inspector.js';
 import { startTrace } from './trace.js';
 import { fixtureFile } from '../fixture.js';
 
-export function mount({ name, scenarios, upload, allowCancel = false }) {
+export function mount({ implementation, scenarios, scenario, upload }) {
   const environment = ['Local HTTP fixture', 'Local MinIO'].includes(window.proofEnvironment)
     ? window.proofEnvironment : 'Fargate signing research';
-  const requested = new URLSearchParams(location.search).get('scenario');
-  const scenario = Object.hasOwn(scenarios, requested) ? requested : Object.keys(scenarios)[0];
-  const proof = reactive({ key: '', requestId: '', events: [], accepted: [], promiseOutcome: null, trace: [] });
+  const proof = reactive({ implementation: null, key: '', requestId: '', events: [], accepted: [], promiseOutcome: null, trace: [] });
   window.proof = proof;
   const state = reactive({ status: 'idle', progress: 0, message: '', canCancel: false });
   let fixture;
@@ -24,14 +22,14 @@ export function mount({ name, scenarios, upload, allowCancel = false }) {
   }
   async function start() {
     if (state.status === 'uploading') return;
-    Object.assign(proof, { key: '', requestId: '', events: [], accepted: [], promiseOutcome: null });
+    Object.assign(proof, { implementation: null, key: '', requestId: '', events: [], accepted: [], promiseOutcome: null });
     Object.assign(state, { status: 'uploading', progress: 0, message: '', canCancel: false });
     cancellation = null;
     proof.trace = [];
-    const trace = startTrace(name, scenario, ++run, proof.trace);
+    const trace = startTrace(implementation.label, scenario, ++run, proof.trace);
     trace('Upload started');
     try {
-      const endpoint = '/a/' + name.toLowerCase() + '/api/' + scenario;
+      const endpoint = '/a/sublimate/api/' + scenario;
       trace('Config requested');
       const response = await fetch(endpoint + '/config', { method: 'POST',
         headers: { 'Content-Type': 'application/json' }, body: '{}' });
@@ -41,7 +39,7 @@ export function mount({ name, scenarios, upload, allowCancel = false }) {
       const config = await response.json();
       proof.key = config.key;
       proof.requestId = config.requestId;
-      await upload({ config, scenario, file: file(), proof, trace,
+      const resultKey = await upload({ config, scenario, file: file(), proof, trace,
         progress: ratio => { state.progress = Math.round(ratio * 100); },
         signed(task, partNumbers) { proof.events.push({ type: 'signed', task, partNumbers }); },
         failure(code, partNumber, task) {
@@ -50,9 +48,15 @@ export function mount({ name, scenarios, upload, allowCancel = false }) {
         },
         ready(fn) {
           cancelUpload = () => { trace('Cancel requested'); return fn(); };
-          state.canCancel = allowCancel;
+          state.canCancel = true;
         },
       });
+      if (typeof resultKey !== 'string' || !resultKey || resultKey !== config.key) {
+        trace('Upload result key mismatch');
+        state.message = 'The uploader returned an unexpected object key.';
+        state.status = 'failed';
+        return;
+      }
       state.progress = 100;
       state.status = 'complete';
     } catch {
@@ -74,19 +78,24 @@ export function mount({ name, scenarios, upload, allowCancel = false }) {
       for (const number of event.partNumbers) assignments.get(event.task).add(number);
     }
     const byNumber = numbers => [...new Set(numbers)].sort((a, b) => a - b).join(', ') || '—';
-    const mixedComplete = state.status === 'complete' && [1, 2, 3, 4, 5, 6].every(n =>
-      proof.accepted.some(part => part.partNumber === n && part.task === (n === 6 ? 'B' : 'A')));
+    const mixedComplete = state.status === 'complete' && proof.accepted.some(part => part.task === 'A') &&
+      [1, 2, 3, 4, 5, 6].every(n => proof.accepted.some(part => part.partNumber === n && (n !== 6 || part.task === 'B')));
     return h('main', [h('div', { class: 'upload-workspace' }, [
-      h('header', [h('p', { class: 'project' }, environment), h('h1', name + ' upload'),
+      h('header', [h('p', { class: 'project' }, environment),
+        h('h1', { 'data-testid': 'implementation', 'data-implementation': implementation.id }, implementation.label + ' upload'),
         h('p', scenarios[scenario].description)]),
       h('div', { class: 'setup' }, [h('div', [h('label', { for: 'scenario' }, 'Scenario'),
       h('select', { id: 'scenario', value: scenario, disabled: state.status === 'uploading',
-        onChange: e => { location.search = new URLSearchParams({ scenario: e.target.value }); } },
+        onChange: e => {
+          const params = new URLSearchParams(location.search);
+          params.set('scenario', e.target.value);
+          location.search = params;
+        } },
         Object.entries(scenarios).map(([value, s]) => h('option', { value }, s.title)))]),
       h('p', { class: 'file' }, ['fixture.bin', h('span', '36 MiB · six parts')]),
       h('div', { class: 'controls' }, [h('button', { 'data-testid': 'start', onClick: start,
         disabled: state.status === 'uploading' }, 'Upload fixture'),
-        allowCancel && h('button', { 'data-testid': 'cancel', class: 'secondary', onClick: cancel,
+        h('button', { 'data-testid': 'cancel', class: 'secondary', onClick: cancel,
           disabled: !state.canCancel }, 'Cancel')])]),
       h('div', { class: 'row' }, [h('label', { for: 'progress' }, 'Progress'), h('span', state.progress + '%')]),
       h('progress', { id: 'progress', 'data-testid': 'progress', max: 100, value: state.progress }),
