@@ -71,7 +71,8 @@ for (const scenario of ['success', 'cancel']) test('built Vue app and SDK URLs i
       }
       const bytes = request.postDataBuffer();
       assert.equal(bytes.length, PART_SIZE);
-      assert.equal(createHash('sha256').update(bytes).digest('base64'), url.searchParams.get('x-amz-checksum-sha256'));
+      assert.ok(url.searchParams.get('X-Amz-SignedHeaders').split(';').includes('x-amz-checksum-sha256'));
+      assert.equal(await request.headerValue('x-amz-checksum-sha256'), createHash('sha256').update(bytes).digest('base64'));
       parts.set(n, bytes);
       const etag = '"' + createHash('md5').update(bytes).digest('hex') + '"';
       if (recording) await delay(450); // Uniform fixture response latency makes in-flight PUTs readable.
@@ -118,9 +119,10 @@ for (const scenario of ['success', 'cancel']) test('built Vue app and SDK URLs i
       const completion = s3.sent.find(c => c.type === 'CompleteMultipartUploadCommand' && c.input.Key === key);
       const manifest = completion.input.MultipartUpload.Parts;
       assert.deepEqual(manifest.map(p => p.PartNumber), [1, 2, 3, 4, 5, 6]);
-      for (const { PartNumber, ETag } of manifest) {
+      for (const { PartNumber, ETag, ChecksumSHA256 } of manifest) {
         const bytes = parts.get(PartNumber);
         assert.equal(ETag, '"' + createHash('md5').update(bytes).digest('hex') + '"');
+        assert.equal(ChecksumSHA256, createHash('sha256').update(bytes).digest('base64'));
         hash.update(bytes);
       }
       const digest = hash.digest('hex');
