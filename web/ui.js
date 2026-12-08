@@ -61,7 +61,8 @@ export function mount({ implementation, scenarios, scenario, upload }) {
         recoveryClient = new Rehydrate();
         recoveryClient.setup({ endpoint });
       }
-      saved = await recoveryClient.findSaved();
+      // Earlier demo tasks omit these fixed fixture dimensions from resume responses.
+      saved = await recoveryClient.findSaved({ size: file.size, partSize: PART_SIZE });
       state.status = saved ? 'resumable' : 'idle';
       state.savedCount = saved?.parts.length ?? 0;
       state.restoredCount = state.savedCount;
