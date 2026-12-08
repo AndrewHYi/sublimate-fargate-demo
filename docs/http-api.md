@@ -23,6 +23,14 @@ The browser makes a binary PUT to each URL before it expires. Each descriptor ca
 
 Permit the application origin, PUT and the checksum request header in bucket CORS. Expose the ETag response header. Preserve the issued URL and the returned ETag, including quotation marks. The demo URLs last 120 seconds. On expiry, use the URL and checksum from the fresh descriptor together. Keep presigned URLs out of logs and evidence.
 
+### Rehydrate checkpoints
+
+Rehydrate includes `"implementation":"rehydrate"` in each API request. Its 45-minute HttpOnly cookie is scoped by demo and scenario. The cookie identifies a session record under `runs/<run>/state/sublimate/` in the bucket. S3 holds the part bytes under the multipart upload ID. The session record holds the key, operation ID, upload ID and ordered part receipts.
+
+After each successful PUT, the browser posts the upload identity, `partNumber` and quoted `etag` to `/checkpoint`. Repeating an identical receipt succeeds. A skipped part or conflicting ETag returns 409. The server acknowledges after saving the receipt. Completion checks all six ETags against that record.
+
+A fresh tab posts to `/resume` with the implementation field and its browser cookie. The response is JSON `null` when no resumable upload exists. Otherwise it contains the original config, operation ID, upload ID and receipts. The browser regenerates the fixed test card, requests fresh URLs starting at the first missing receipt, and submits the original manifest with the remaining receipts appended. A tab closed between a PUT and its checkpoint can send that part again at the same part number. The deterministic fixture makes the bytes identical.
+
 ### Complete
 
 Accept the full ordered manifest and preserve the ETags exactly. The proof backend provides its expected SHA-256 for each part, completes the object, and records the result under the request ID. Return the same key if the same manifest is retried after completion. Persist the completion intent before calling S3 so an ambiguous response can be reconciled with the unique object key, request metadata and expected size. Reject a different manifest for a previously submitted completion.

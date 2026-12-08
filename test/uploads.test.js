@@ -158,3 +158,34 @@ test('only a completed session can issue an inline GET for its own BMP', async t
   await post('config');
   assert.equal((await post('image', body)).status, 403);
 });
+
+test('Rehydrate restores ordered receipts only for its cookie, scenario, and active upload', async t => {
+  const { post } = await fixture(t);
+  const mode = { implementation: 'rehydrate' };
+  assert.equal((await post('resume', mode)).body, null);
+  const config = await post('config', mode);
+  const cookie = config.headers.get('set-cookie').split(';')[0];
+  const created = (await post('start', { ...mode, ...startBody })).body;
+  const id = { ...mode, ...created, requestId: startBody.requestId };
+  const receipt = part => post('checkpoint', { ...id, ...part });
+  assert.equal((await receipt(validParts[1])).status, 409);
+  assert.equal((await receipt({ partNumber: 1, etag: 'unquoted' })).status, 400);
+  assert.equal((await post('checkpoint', { ...id, ...validParts[0], uploadId: 'unrelated' })).status, 403);
+  assert.equal((await post('complete', { ...id, parts: validParts })).status, 409);
+  assert.equal((await receipt(validParts[0])).status, 200);
+  assert.equal((await receipt(validParts[0])).status, 200);
+  assert.equal((await receipt({ partNumber: 1, etag: '"other"' })).status, 409);
+  for (const part of validParts.slice(1, 5)) assert.equal((await receipt(part)).status, 200);
+  assert.equal((await post('config', mode)).status, 409);
+  const result = await post('resume', mode);
+  assert.deepEqual(result.body, { ...config.body, ...created, operationId: id.requestId, parts: validParts.slice(0, 5) });
+  assert.equal(result.headers.has('set-cookie'), false);
+  assert.equal((await post('resume', mode, 'A', { Cookie: '' })).body, null);
+  assert.equal((await post('resume', mode, 'A', { Cookie: cookie.replace('_success=', '_cancel=') })).body, null);
+  await post('config'); // Another demo has its own cookie.
+  assert.deepEqual((await post('resume', mode, 'A', { Cookie: cookie })).body, result.body);
+  const owner = (action, body) => post(action, body, 'A', { Cookie: cookie });
+  assert.equal((await owner('checkpoint', { ...id, ...validParts[5] })).status, 200);
+  assert.equal((await owner('complete', { ...id, parts: validParts })).status, 200);
+  assert.equal((await owner('resume', mode)).body, null);
+});

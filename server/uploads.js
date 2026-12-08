@@ -3,13 +3,21 @@ import { AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMult
   GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, ListMultipartUploadsCommand, UploadPartCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { fixturePart, FILE_SIZE, MIME_TYPE, NAME, PART_COUNT, PART_SIZE } from '../fixture.js';
-import { requireCondition } from './http.js';
+import { Problem, requireCondition } from './http.js';
 
 const checksums = Array.from({ length: PART_COUNT }, (_, i) =>
   createHash('sha256').update(fixturePart(i + 1)).digest('base64'));
 const disposition = 'inline; filename="' + NAME + '"';
 const validId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{16,128}$/.test(value);
 const validPart = n => Number.isInteger(n) && n >= 1 && n <= PART_COUNT;
+
+const validETag = tag => typeof tag === 'string' && /^"[\x21\x23-\x7e]{1,256}"$/.test(tag);
+
+function savedUpload(state) {
+  if (!state?.parts || !['active', 'completing'].includes(state.status)) return null;
+  return { requestId: state.requestId, operationId: state.operationId, key: state.key, uploadId: state.uploadId,
+    endpoint: '/a/sublimate/api/' + state.scenario, parts: state.parts };
+}
 
 export function uploadRoutes({ s3, config, sessions, presign = getSignedUrl }) {
   const { bucket, task } = config;
@@ -89,6 +97,19 @@ export function uploadRoutes({ s3, config, sessions, presign = getSignedUrl }) {
       requireCondition(typeof body.uploadId === 'string' && state.uploadId === body.uploadId && body.key === key,
         403, 'Upload does not belong to this session');
     }
+    if (action === 'checkpoint') {
+      requireCondition(state.parts && state.status === 'active', 409);
+      const { partNumber, etag } = body;
+      requireCondition(validPart(partNumber) && validETag(etag));
+      const previous = state.parts[partNumber - 1];
+      if (previous) requireCondition(previous.etag === etag, 409, 'Conflicting part receipt');
+      else {
+        requireCondition(partNumber === state.parts.length + 1, 409, 'Missing earlier receipt');
+        state.parts.push({ partNumber, etag });
+        await sessions.save(session);
+      }
+      return {};
+    }
     if (action === 'sign') {
       requireCondition(state.status === 'active', 409);
       const ns = body.partNumbers;
@@ -134,8 +155,8 @@ export function uploadRoutes({ s3, config, sessions, presign = getSignedUrl }) {
     const parts = body.parts.map((entry, index) => {
       requireCondition(entry && typeof entry === 'object');
       const { partNumber, etag } = entry;
-      requireCondition(partNumber === index + 1 && typeof etag === 'string' &&
-        /^"[\x21\x23-\x7e]{1,256}"$/.test(etag));
+      requireCondition(partNumber === index + 1 && validETag(etag));
+      if (state.parts) requireCondition(state.parts[index]?.etag === etag, 409, 'Part receipt mismatch');
       return { PartNumber: partNumber, ETag: etag, ChecksumSHA256: checksums[index] };
     });
     const manifest = createHash('sha256').update(JSON.stringify(parts)).digest('hex');
@@ -155,12 +176,27 @@ export function uploadRoutes({ s3, config, sessions, presign = getSignedUrl }) {
   }
   return async ({ action, scenario, body, request, response }) => {
     requireCondition(action === 'sign' || task === 'A', 403);
+    const checkpointed = body.implementation === 'rehydrate';
+    const scope = checkpointed ? '_rehydrate_' + scenario : '';
+    // Reopening the demo must never replace an active upload with a fresh cookie.
+    if (checkpointed && (action === 'resume' || action === 'config')) {
+      const token = sessions.token(request, scope, true);
+      let session;
+      if (token) {
+        try { session = await sessions.read(token, scenario); }
+        catch (error) { if (!(error instanceof Problem && error.status === 403)) throw error; }
+      }
+      const resumable = savedUpload(session?.value);
+      if (action === 'resume') return resumable;
+      requireCondition(!resumable, 409, 'Resume or discard the current upload first');
+    }
     if (action === 'config') {
-      const issued = await sessions.issue(scenario, response);
+      const issued = await sessions.issue(scenario, response, checkpointed ? { parts: [] } : {}, scope);
       return { ...issued, endpoint: '/a/sublimate/api/' + scenario };
     }
-    requireCondition(['start', 'sign', 'complete', 'abort', 'image'].includes(action), 404);
-    const token = sessions.token(request);
+    requireCondition(['start', 'sign', 'complete', 'abort', 'image', 'checkpoint'].includes(action), 404);
+    if (action === 'checkpoint') requireCondition(checkpointed, 400);
+    const token = sessions.token(request, scope);
     const run = async () => handle(await sessions.read(token, scenario), action, body, response);
     return action === 'sign' || action === 'image' ? run() : serial(token, run);
   };

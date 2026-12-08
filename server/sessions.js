@@ -4,7 +4,7 @@ import { requireCondition } from './http.js';
 
 const lifetime = 45 * 60 * 1000;
 export function sessions(s3, { bucket, run, demo }) {
-  const cookieName = demo + '_proof';
+  const cookieName = scope => demo + '_proof' + scope;
   const stateKey = (secret) => 'runs/' + run + '/state/' + demo + '/' +
     createHash('sha256').update(secret).digest('hex') + '.json';
   async function save(session) {
@@ -16,20 +16,22 @@ export function sessions(s3, { bucket, run, demo }) {
   }
   return {
     save,
-    async issue(scenario, response, extra = {}) {
+    async issue(scenario, response, extra = {}, scope = '') {
       const secret = randomBytes(32).toString('hex');
       const requestId = randomUUID();
       const key = 'runs/' + run + '/' + scenario + '/' + requestId + '/fixture.bin';
       const session = { storage: stateKey(secret), value: { scenario, requestId, key,
         expires: Date.now() + lifetime, status: 'new', ...extra } };
       await save(session);
-      response.setHeader('Set-Cookie', cookieName + '=' + secret +
+      response.setHeader('Set-Cookie', cookieName(scope) + '=' + secret +
         '; HttpOnly; SameSite=Strict; Path=/; Max-Age=' + lifetime / 1000);
       return { requestId, key };
     },
-    token(request) {
-      const cookie = (request.headers.cookie || '').split('; ').find(x => x.startsWith(cookieName + '='));
-      const secret = cookie?.slice(cookieName.length + 1);
+    token(request, scope = '', optional = false) {
+      const name = cookieName(scope);
+      const cookie = (request.headers.cookie || '').split('; ').find(x => x.startsWith(name + '='));
+      const secret = cookie?.slice(name.length + 1);
+      if (optional && !cookie) return null;
       requireCondition(/^[a-f0-9]{64}$/.test(secret ?? ''), 403, 'Missing proof session');
       return secret;
     },
