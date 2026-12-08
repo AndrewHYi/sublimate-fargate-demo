@@ -1,6 +1,6 @@
 # Sublimate on two Fargate tasks
 
-**[Watch the before-and-after comparison](https://andrewyi.xyz/nr-fargate-lb-sign-research/#after)**. The recorded MinIO run uses two processes with separate temporary credentials and the same bucket permissions. [Videos and storage receipts](./recordings/minio/README.md)
+**[Open the live Fargate session](https://github.com/AndrewHYi/nr-fargate-lb-sign-research/blob/live-fargate/README.md)**, choose **After · Sublimate** and click **Upload fixture**. Amazon S3 accepted the sixth part from signer B. All six parts completed and the downloaded file matched the fixture SHA-256. [Commercial AWS videos and receipts](./recordings/README.md)
 
 This Vue app uploads a deterministic 36 MiB file in six parts. Task A starts the multipart upload and issues URLs for parts 1–5. Task B issues the URL for part 6. Each task uses its own AWS SDK v3 client and credentials. The browser sends the file bytes directly to S3 and returns the part ETags to the backend. [Sublimate browser library](https://github.com/AndrewHYi/sublimate) · [HTTP contract for backend implementers](./docs/http-api.md)
 

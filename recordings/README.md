@@ -1,9 +1,16 @@
 # Recordings
 
-**[Watch the MinIO signing comparison](./minio/README.md)**. MinIO accepted task B’s part 6. The downloaded object matched the fixture and the cancellation run left no open multipart upload.
+<!-- verified-aws-run -->
 
-The local previews show both task handlers issuing URLs to the browser and the fixture checking uploaded bytes and cancellation. [Watch the local HTTP fixture recordings](./local/README.md)
+## Verified commercial AWS run
 
-## Commercial AWS recordings
+[Workflow run 47966240822-1](https://github.com/AndrewHYi/nr-fargate-lb-sign-research/actions/runs/47966240822/attempts/1)
 
-A verified run adds sanitized video and a machine-readable result here. The first commercial AWS recording is pending. The parent research repository owns the workflow and the acceptance criteria. [Experiment](https://github.com/AndrewHYi/nr-fargate-lb-sign-research)
+- Two-task upload · [Recording](./47966240822-1/success.webm) · [S3 evidence](./47966240822-1/success.json)
+- Mid-upload cancellation · [Recording](./47966240822-1/cancel.webm) · [S3 evidence](./47966240822-1/cancel.json)
+
+<!-- end-verified-aws-run -->
+
+## Local comparisons
+
+The [MinIO comparison](./minio/README.md) repeats the successful handoff and cancellation locally. The [local HTTP fixture videos](./local/README.md) show the browser workflow.
