@@ -6,10 +6,10 @@ In this demo, `POST /a/sublimate/api/success/config` or `POST /a/sublimate/api/c
 
 | Operation | JSON request | HTTP 200 JSON response |
 | --- | --- | --- |
-| `POST <endpoint>/start` | `{"requestId":"…","name":"fixture.bin","size":37748736,"partSize":6291456}` | `{"uploadId":"…","key":"…"}` |
+| `POST <endpoint>/start` | `{"requestId":"…","name":"vapor-test-card.bmp","size":37748736,"partSize":6291456}` | `{"uploadId":"…","key":"…"}` |
 | `POST <endpoint>/sign` | `{"requestId":"…","uploadId":"…","key":"…","partNumbers":[1,2,3,4,5]}` | `{"urls":[{"partNumber":1,"url":"…","checksumSHA256":"…"},…]}` |
 | `POST <endpoint>/complete` | `{"requestId":"…","uploadId":"…","key":"…","parts":[{"partNumber":1,"etag":"\"opaque-tag\""},…]}` | `{"key":"…"}` |
-| `POST <endpoint>/abort` | `{"requestId":"…","uploadId":"…","key":"…"}` or `{"requestId":"…","name":"fixture.bin"}` | `{}` |
+| `POST <endpoint>/abort` | `{"requestId":"…","uploadId":"…","key":"…"}` or `{"requestId":"…","name":"vapor-test-card.bmp"}` | `{}` |
 
 ### Start
 
@@ -28,6 +28,12 @@ Permit the application origin, PUT and the checksum request header in bucket COR
 Accept the full ordered manifest and preserve the ETags exactly. The proof backend provides its expected SHA-256 for each part, completes the object, and records the result under the request ID. Return the same key if the same manifest is retried after completion. Persist the completion intent before calling S3 so an ambiguous response can be reconciled with the unique object key, request metadata and expected size. Reject a different manifest for a previously submitted completion.
 
 A successful `add()` resolves to the key. Its `complete(xhr, objectKey, stats)` callback receives the XHR from this backend POST. Code that examines `xhr.responseText` receives the JSON completion response.
+
+### View the completed test image
+
+The demo UI posts `{"key":"…"}` to `<endpoint>/image` after the uploader resolves with its assigned key. Task A requires the original session cookie, matching scenario and key, and a completed session. It checks the stored object's byte count, MIME type and upload request metadata using `HeadObject`. The original browser filename is `vapor-test-card.bmp`. The server owns the S3 key, which ends in `fixture.bin`.
+
+The response is `{"url":"…"}`. Opening that URL sends a signed GET directly to storage. The GET specifies `image/bmp`, inline disposition with the source filename, and `Cache-Control: no-store`. Its lifetime is capped at 15 minutes and the remaining session lifetime. The browser keeps the URL in the link and omits it from proof output. A link lookup failure leaves the upload complete and can be retried.
 
 ### Abort and retry
 

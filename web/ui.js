@@ -1,7 +1,7 @@
-import { createApp, h, reactive } from 'vue';
+import { createApp, h, onUnmounted, reactive } from 'vue';
 import { fixtureInspector } from './inspector.js';
 import { startTrace } from './trace.js';
-import { fixtureFile } from '../fixture.js';
+import { fixtureFile, HEIGHT, WIDTH } from '../fixture.js';
 
 const demoPurpose = new Map([
   ['sublimate', 'Demo 2 demonstrates the signing fix that Serial Fetch reuses in Demo 3. Sublimate requests URLs in batches of up to five, uploads up to five parts in parallel with XHR, and retries transient failures.'],
@@ -15,9 +15,26 @@ export function mount({ implementation, scenarios, scenario, upload }) {
     ? window.proofEnvironment : 'Fargate signing research';
   const proof = reactive({ implementation: null, key: '', requestId: '', events: [], accepted: [], promiseOutcome: null, trace: [] });
   window.proof = proof;
-  const state = reactive({ status: 'idle', progress: 0, message: '', canCancel: false });
-  let fixture;
-  const file = () => fixture ??= fixtureFile();
+  const state = reactive({ status: 'idle', progress: 0, message: '', canCancel: false, imageUrl: '', loadingImage: false });
+  const file = fixtureFile();
+  const sourceUrl = URL.createObjectURL(file);
+  let completedConfig;
+  async function loadImageLink() {
+    const config = completedConfig;
+    state.loadingImage = true;
+    try {
+      const response = await fetch(config.endpoint + '/image', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: config.key }) });
+      if (!response.ok) throw Error('Image link unavailable');
+      const { url } = await response.json();
+      if (!['https:', 'http:'].includes(new URL(url).protocol)) throw Error('Invalid image link');
+      if (completedConfig === config) state.imageUrl = url;
+    } catch {
+      if (completedConfig === config) state.message = 'The upload completed, but the S3 image link is unavailable.';
+    } finally {
+      if (completedConfig === config) state.loadingImage = false;
+    }
+  }
   let run = 0;
   let cancelUpload;
   let cancellation;
@@ -30,7 +47,8 @@ export function mount({ implementation, scenarios, scenario, upload }) {
   async function start() {
     if (state.status === 'uploading') return;
     Object.assign(proof, { implementation: null, key: '', requestId: '', events: [], accepted: [], promiseOutcome: null });
-    Object.assign(state, { status: 'uploading', progress: 0, message: '', canCancel: false });
+    Object.assign(state, { status: 'uploading', progress: 0, message: '', canCancel: false, imageUrl: '', loadingImage: false });
+    completedConfig = null;
     cancellation = null;
     proof.trace = [];
     const trace = startTrace(implementation.label, scenario, ++run, proof.trace);
@@ -46,7 +64,7 @@ export function mount({ implementation, scenarios, scenario, upload }) {
       const config = await response.json();
       proof.key = config.key;
       proof.requestId = config.requestId;
-      const resultKey = await upload({ config, scenario, file: file(), proof, trace,
+      const resultKey = await upload({ config, scenario, file, proof, trace,
         progress: ratio => { state.progress = Math.round(ratio * 100); },
         signed(task, partNumbers) { proof.events.push({ type: 'signed', task, partNumbers }); },
         failure(code, partNumber, task) {
@@ -65,6 +83,9 @@ export function mount({ implementation, scenarios, scenario, upload }) {
         return;
       }
       state.progress = 100;
+      state.canCancel = false;
+      completedConfig = config;
+      await loadImageLink();
       state.status = 'complete';
     } catch {
       if (!proof.promiseOutcome) trace('Upload setup failed');
@@ -77,7 +98,9 @@ export function mount({ implementation, scenarios, scenario, upload }) {
       }
     } finally { state.canCancel = false; }
   }
-  createApp({ setup() { return () => {
+  createApp({ setup() {
+    onUnmounted(() => URL.revokeObjectURL(sourceUrl));
+    return () => {
     const assignments = new Map();
     for (const event of proof.events) {
       if (event.type !== 'signed' || !event.partNumbers.length) continue;
@@ -89,9 +112,13 @@ export function mount({ implementation, scenarios, scenario, upload }) {
       [1, 2, 3, 4, 5, 6].every(n => proof.accepted.some(part => part.partNumber === n && (n !== 6 || part.task === 'B')));
     return h('main', [h('div', { class: 'upload-workspace' }, [
       h('header', [h('p', { class: 'project' }, environment),
-        h('h1', { 'data-testid': 'implementation', 'data-implementation': implementation.id }, implementation.label + ' upload'),
-        purpose && h('p', purpose),
-        h('p', scenarios[scenario].description)]),
+        h('h1', { 'data-testid': 'implementation', 'data-implementation': implementation.id }, implementation.label + ' upload')]),
+      h('figure', { class: 'source-image' }, [
+        h('img', { src: sourceUrl, 'data-testid': 'source-image', alt: 'Test card with six numbered color bands, one per upload part',
+          width: WIDTH, height: HEIGHT }),
+        h('figcaption', [h('strong', 'Source image'), h('span', file.name),
+          h('span', WIDTH + ' × ' + HEIGHT + ' · 36 MiB · six parts')]),
+      ]),
       h('div', { class: 'setup' }, [h('div', [h('label', { for: 'scenario' }, 'Scenario'),
       h('select', { id: 'scenario', value: scenario, disabled: state.status === 'uploading',
         onChange: e => {
@@ -100,11 +127,12 @@ export function mount({ implementation, scenarios, scenario, upload }) {
           location.search = params;
         } },
         Object.entries(scenarios).map(([value, s]) => h('option', { value }, s.title)))]),
-      h('p', { class: 'file' }, ['fixture.bin', h('span', '36 MiB · six parts')]),
       h('div', { class: 'controls' }, [h('button', { 'data-testid': 'start', onClick: start,
-        disabled: state.status === 'uploading' }, 'Upload fixture'),
+        disabled: state.status === 'uploading' }, 'Upload test image'),
         h('button', { 'data-testid': 'cancel', class: 'secondary', onClick: cancel,
           disabled: !state.canCancel }, 'Cancel')])]),
+      purpose && h('p', { class: 'scenario-description' }, purpose),
+      h('p', { class: 'scenario-description' }, scenarios[scenario].description),
       h('div', { class: 'row' }, [h('label', { for: 'progress' }, 'Progress'), h('span', state.progress + '%')]),
       h('progress', { id: 'progress', 'data-testid': 'progress', max: 100, value: state.progress }),
       h('table', { 'data-testid': 'tasks' }, [
@@ -119,6 +147,13 @@ export function mount({ implementation, scenarios, scenario, upload }) {
         h('dt', 'Upload promise'), h('dd', { 'data-testid': 'outcome' }, proof.promiseOutcome || '—'),
         h('dt', 'Object key'), h('dd', { 'data-testid': 'key' }, proof.key || '—')]),
       state.message && h('p', { role: 'status' }, state.message),
-    ]), fixtureInspector(file(), proof.trace)]);
+      state.loadingImage && h('p', { role: 'status' }, 'Getting the S3 image link…'),
+      state.imageUrl && h('p', { class: 'image-link' }, [
+        h('a', { href: state.imageUrl, 'data-testid': 's3-image-link', target: '_blank', rel: 'noopener noreferrer' },
+          'Open uploaded image in S3'), h('span', 'Opens in a new tab · valid for up to 15 minutes'),
+      ]),
+      state.status === 'complete' && !state.imageUrl && !state.loadingImage && h('button', { class: 'secondary',
+        onClick: () => { state.message = ''; return loadImageLink(); } }, 'Get S3 image link'),
+    ]), fixtureInspector(file, proof.trace)]);
   }; } }).mount('#app');
 }

@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
 import { AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMultipartUploadCommand,
-  HeadObjectCommand, ListObjectsV2Command, ListMultipartUploadsCommand, UploadPartCommand } from '@aws-sdk/client-s3';
+  GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, ListMultipartUploadsCommand, UploadPartCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { fixturePart, FILE_SIZE, NAME, PART_COUNT, PART_SIZE } from '../fixture.js';
+import { fixturePart, FILE_SIZE, MIME_TYPE, NAME, PART_COUNT, PART_SIZE } from '../fixture.js';
 import { requireCondition } from './http.js';
 
 const checksums = Array.from({ length: PART_COUNT }, (_, i) =>
   createHash('sha256').update(fixturePart(i + 1)).digest('base64'));
+const disposition = 'inline; filename="' + NAME + '"';
 const validId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{16,128}$/.test(value);
 const validPart = n => Number.isInteger(n) && n >= 1 && n <= PART_COUNT;
 
@@ -46,6 +47,18 @@ export function uploadRoutes({ s3, config, sessions, presign = getSignedUrl }) {
     const state = session.value;
     const key = state.key;
     const base = { Bucket: bucket, Key: key };
+    if (action === 'image') {
+      requireCondition(body.key === key, 403, 'Object does not belong to this session');
+      requireCondition(state.status === 'complete', 409, 'Upload has not completed');
+      const object = await s3.send(new HeadObjectCommand(base));
+      requireCondition(object.ContentLength === FILE_SIZE && object.ContentType === MIME_TYPE &&
+        object.Metadata?.requestid === state.operationId, 409, 'Object does not match the completed image');
+      const expiresIn = Math.min(900, Math.floor((state.expires - Date.now()) / 1000));
+      requireCondition(expiresIn > 0, 403, 'Expired proof session');
+      const command = new GetObjectCommand({ ...base, ResponseContentType: MIME_TYPE,
+        ResponseContentDisposition: disposition, ResponseCacheControl: 'no-store' });
+      return { url: await presign(s3, command, { expiresIn }) };
+    }
     requireCondition(validId(body.requestId));
     if (state.operationId) requireCondition(state.operationId === body.requestId, 409, 'Session already claimed');
     if (action === 'start') {
@@ -59,7 +72,8 @@ export function uploadRoutes({ s3, config, sessions, presign = getSignedUrl }) {
         const [found, ...duplicates] = await active(key);
         for (const id of duplicates) await discard(key, id);
         const id = found ?? (await s3.send(new CreateMultipartUploadCommand({
-          ...base, ChecksumAlgorithm: 'SHA256', ContentType: 'application/octet-stream',
+          ...base, ChecksumAlgorithm: 'SHA256', ContentType: MIME_TYPE,
+          ContentDisposition: disposition, CacheControl: 'no-store',
           Metadata: { requestid: body.requestId },
         }))).UploadId;
         requireCondition(typeof id === 'string' && id.length > 0, 503);
@@ -145,9 +159,9 @@ export function uploadRoutes({ s3, config, sessions, presign = getSignedUrl }) {
       const issued = await sessions.issue(scenario, response);
       return { ...issued, endpoint: '/a/sublimate/api/' + scenario };
     }
-    requireCondition(['start', 'sign', 'complete', 'abort'].includes(action), 404);
+    requireCondition(['start', 'sign', 'complete', 'abort', 'image'].includes(action), 404);
     const token = sessions.token(request);
     const run = async () => handle(await sessions.read(token, scenario), action, body, response);
-    return action === 'sign' ? run() : serial(token, run);
+    return action === 'sign' || action === 'image' ? run() : serial(token, run);
   };
 }
