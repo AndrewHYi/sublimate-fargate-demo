@@ -16,7 +16,7 @@ const validETag = tag => typeof tag === 'string' && /^"[\x21\x23-\x7e]{1,256}"$/
 function savedUpload(state) {
   if (!state?.parts || !['active', 'completing'].includes(state.status)) return null;
   return { requestId: state.requestId, operationId: state.operationId, key: state.key, uploadId: state.uploadId,
-    endpoint: '/a/sublimate/api/' + state.scenario, parts: state.parts };
+    endpoint: '/a/sublimate/api/' + state.scenario, size: FILE_SIZE, partSize: PART_SIZE, parts: state.parts };
 }
 
 export function uploadRoutes({ s3, config, sessions, presign = getSignedUrl }) {

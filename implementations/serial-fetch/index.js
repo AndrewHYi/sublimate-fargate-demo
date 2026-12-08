@@ -1,17 +1,11 @@
 import { PART_SIZE } from '../../fixture.js';
 
-export async function post(endpoint, action, body, signal) {
+async function post(endpoint, action, body, signal) {
   const response = await fetch(endpoint + '/' + action, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
   });
   if (!response.ok) throw new Error(action + ' returned HTTP ' + response.status);
   return response;
-}
-
-function newRequestId() {
-  // getRandomValues also works on the demo's HTTP origins.
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 function notify(callback, ...args) {
@@ -42,7 +36,7 @@ export default class SerialFetch {
     const controller = new AbortController();
     this.#accepted++;
     const result = Promise.resolve()
-      .then(() => this.upload(endpoint, options, controller.signal))
+      .then(() => this.#upload(endpoint, options, controller.signal))
       .finally(() => { this.#active = undefined; });
     this.#active = { controller, result };
     return result;
@@ -56,23 +50,25 @@ export default class SerialFetch {
     catch (error) { if (error.name !== 'AbortError') throw error; }
   }
 
-  async upload(endpoint, options, signal, { saved, scope = {}, checkpoint, abortOnError = () => true } = {}) {
+  async #upload(endpoint, options, signal) {
     const { file, name } = options;
-    const requestId = saved?.operationId ?? newRequestId();
-    let identity = { ...scope, requestId, name };
+    // getRandomValues is available on the demo's HTTP origins, too.
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    const requestId = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+    let identity = { requestId, name };
     let startSent = false;
     let completion;
     try {
-      notify(options.progress, (saved?.parts.length ?? 0) * PART_SIZE / file.size);
+      notify(options.progress, 0);
       signal.throwIfAborted();
       startSent = true;
-      const { key, uploadId } = saved ?? await (await post(endpoint, 'start',
-        { ...identity, size: file.size, partSize: PART_SIZE }, signal)).json();
+      const start = await post(endpoint, 'start', { ...identity, size: file.size, partSize: PART_SIZE }, signal);
+      const { key, uploadId } = await start.json();
       if (!key || !uploadId) throw new Error('Missing upload identity');
-      identity = { ...scope, requestId, key, uploadId };
+      identity = { requestId, key, uploadId };
 
-      const parts = [...(saved?.parts ?? [])];
-      for (let offset = parts.length * PART_SIZE; offset < file.size; offset += PART_SIZE) {
+      const parts = [];
+      for (let offset = 0; offset < file.size; offset += PART_SIZE) {
         const partNumber = parts.length + 1;
         const signed = await post(endpoint, 'sign', { ...identity, partNumbers: [partNumber] }, signal);
         const { urls } = await signed.json();
@@ -83,16 +79,10 @@ export default class SerialFetch {
         const blob = file.slice(offset, offset + PART_SIZE);
         const put = await fetch(part.url, { method: 'PUT', credentials: 'omit', signal, body: blob,
           headers: { 'x-amz-checksum-sha256': part.checksumSHA256 } });
-        if (!put.ok) {
-          const error = new Error('Part ' + partNumber + ' returned HTTP ' + put.status);
-          error.putStatus = put.status;
-          throw error;
-        }
+        if (!put.ok) throw new Error('Part ' + partNumber + ' returned HTTP ' + put.status);
         const etag = put.headers.get('ETag');
         if (!etag) throw new Error('Missing ETag for part ' + partNumber);
-        const receipt = { partNumber, etag };
-        if (checkpoint) await checkpoint(identity, receipt);
-        parts.push(receipt);
+        parts.push({ partNumber, etag });
         notify(options.progress, (offset + blob.size) / file.size);
       }
 
@@ -102,7 +92,7 @@ export default class SerialFetch {
       if ((await completion.clone().json()).key !== key) throw new Error('Unexpected completion key');
     } catch (cause) {
       let failure = cause;
-      if (startSent && abortOnError(cause)) {
+      if (startSent) {
         try { await post(endpoint, 'abort', identity); }
         catch (cleanup) { failure = new AggregateError([cause, cleanup], 'Backend abort could not be confirmed'); }
       }

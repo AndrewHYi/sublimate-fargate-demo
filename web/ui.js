@@ -51,14 +51,17 @@ export function mount({ implementation, scenarios, scenario, upload }) {
     try { await cancellation; } catch { state.message = 'Cleanup could not be confirmed.'; }
   }
   let saved;
+  let recoveryClient;
   async function findSaved() {
     state.status = 'checking';
     state.message = '';
     try {
-      const response = await fetch(endpoint + '/resume', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scope) });
-      if (!response.ok) throw Error('Resume lookup failed');
-      saved = await response.json();
+      if (!recoveryClient) {
+        const { default: Rehydrate } = await implementation.load();
+        recoveryClient = new Rehydrate();
+        recoveryClient.setup({ endpoint });
+      }
+      saved = await recoveryClient.findSaved();
       state.status = saved ? 'resumable' : 'idle';
       state.savedCount = saved?.parts.length ?? 0;
       state.restoredCount = state.savedCount;
@@ -77,9 +80,7 @@ export function mount({ implementation, scenarios, scenario, upload }) {
   async function discard() {
     state.status = 'discarding';
     try {
-      const response = await fetch(endpoint + '/abort', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...scope, key: saved.key, uploadId: saved.uploadId, requestId: saved.operationId }) });
-      if (!response.ok) throw Error('Discard failed');
+      await recoveryClient.discard(saved);
       saved = null;
       Object.assign(state, { status: 'cancelled', savedCount: 0, restoredCount: 0, progress: 0, message: '' });
     } catch {

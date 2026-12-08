@@ -178,7 +178,7 @@ test('Rehydrate restores ordered receipts only for its cookie, scenario, and act
   for (const part of validParts.slice(1, 5)) assert.equal((await receipt(part)).status, 200);
   assert.equal((await post('config', mode)).status, 409);
   const result = await post('resume', mode);
-  assert.deepEqual(result.body, { ...config.body, ...created, operationId: id.requestId, parts: validParts.slice(0, 5) });
+  assert.deepEqual(result.body, { ...config.body, ...created, operationId: id.requestId, size: FILE_SIZE, partSize: PART_SIZE, parts: validParts.slice(0, 5) });
   assert.equal(result.headers.has('set-cookie'), false);
   assert.equal((await post('resume', mode, 'A', { Cookie: '' })).body, null);
   assert.equal((await post('resume', mode, 'A', { Cookie: cookie.replace('_success=', '_cancel=') })).body, null);
