@@ -7,10 +7,10 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { sessions } from '../server/sessions.js';
 import { proofServer } from '../server/http.js';
 import { uploadRoutes } from '../server/uploads.js';
-import { fixtureFile, fixturePart, PART_COUNT, PART_SIZE, FILE_SIZE } from '../fixture.js';
+import { fixtureFile, fixturePart, PART_COUNT, PART_SIZE, FILE_SIZE, MIME_TYPE, NAME } from '../fixture.js';
 import { storage } from './storage.js';
 
-const startBody = { requestId: '1a4b1ca4-e670-486b-9c7c-d445f7ec9aa8', name: 'fixture.bin',
+const startBody = { requestId: '1a4b1ca4-e670-486b-9c7c-d445f7ec9aa8', name: NAME,
   size: FILE_SIZE, partSize: PART_SIZE };
 const validParts = Array.from({ length: PART_COUNT }, (_, i) =>
   ({ partNumber: i + 1, etag: '"' + createHash('md5').update(fixturePart(i + 1)).digest('hex') + '"' }));
@@ -44,7 +44,7 @@ async function fixture(t, scenario = 'success') {
 
 test('local fixture hash and A/B SDK signatures bind the permitted part and checksum', async t => {
   assert.equal(createHash('sha256').update(new Uint8Array(await fixtureFile().arrayBuffer())).digest('hex'),
-    '1e2dd1864efa43fa8b6ed4263d9bd4c992c2d1891cfff5dce0e94c289707d69a');
+    '0efe12a4597c32a36b44e2492a93da121a4bf23c70ea9d8269341334d785636b');
   const { post, issued } = await fixture(t);
   const created = await post('start', startBody);
   assert.equal(created.body.key, issued.key); assert.equal(created.status, 200);
@@ -105,9 +105,10 @@ test('abort races and retries stay scoped to this fixture', async t => {
   }
   assert.equal((await post('complete', { ...id, parts: validParts.toReversed() })).status, 400);
   assert.equal((await post('abort', { ...id, uploadId: 'other' })).status, 403);
-  assert.equal((await post('abort', { requestId: startBody.requestId, name: 'fixture.bin' })).status, 200);
+  assert.equal((await post('abort', { requestId: startBody.requestId, name: NAME })).status, 200);
   assert.equal((await post('abort', id)).status, 200);
   assert.equal((await post('start', startBody)).status, 409);
+  assert.equal((await post('image', { key: issued.key })).status, 409);
   assert.equal(s3.objects.has(issued.key), false); assert.equal(s3.uploads.size, 0);
 });
 
@@ -116,7 +117,44 @@ test('abort received before start prevents late creation and cross-origin reques
   assert.equal((await post('start', { ...startBody, name: 'unrelated' })).status, 400);
   assert.equal((await post('start', startBody, 'A', { Cookie: 'other=1' })).status, 403);
   assert.equal((await post('start', startBody, 'A', { Origin: 'https://external.invalid' })).status, 403);
-  assert.equal((await post('abort', { requestId: startBody.requestId, name: 'fixture.bin' })).status, 200);
+  assert.equal((await post('abort', { requestId: startBody.requestId, name: NAME })).status, 200);
   assert.equal((await post('start', startBody)).status, 409);
   assert.equal(s3.uploads.size, 0);
+});
+
+test('only a completed session can issue an inline GET for its own BMP', async t => {
+  const { post, issued, s3 } = await fixture(t);
+  const body = { key: issued.key };
+  assert.ok(issued.key.endsWith('/fixture.bin'));
+  assert.equal((await post('image', body)).status, 409);
+  const started = await post('start', startBody);
+  const create = s3.sent.find(command => command.type === 'CreateMultipartUploadCommand').input;
+  assert.equal(create.ContentType, MIME_TYPE);
+  assert.equal(create.ContentDisposition, 'inline; filename="' + NAME + '"');
+  assert.equal(create.CacheControl, 'no-store');
+  assert.equal((await post('image', body)).status, 409);
+  const id = { ...started.body, requestId: startBody.requestId };
+  assert.equal((await post('complete', { ...id, parts: validParts })).status, 200);
+  assert.equal((await post('image', { key: 'unrelated' })).status, 403);
+  assert.equal((await post('image', body, 'B')).status, 403);
+  assert.equal((await post('image', body, 'A', { Cookie: '' })).status, 403);
+  assert.equal((await post('image', body, 'A', { Origin: 'https://external.invalid' })).status, 403);
+  const result = await post('image', body);
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get('cache-control'), 'no-store');
+  const url = new URL(result.body.url);
+  assert.equal(url.hostname, 'proof-bucket.s3.us-east-1.amazonaws.com');
+  assert.equal(url.pathname, '/' + issued.key);
+  assert.ok(url.searchParams.has('X-Amz-Signature'));
+  assert.equal(url.searchParams.get('X-Amz-Expires'), '900');
+  assert.equal(url.searchParams.get('response-content-type'), MIME_TYPE);
+  assert.equal(url.searchParams.get('response-content-disposition'), 'inline; filename="' + NAME + '"');
+  assert.equal(url.searchParams.get('response-cache-control'), 'no-store');
+  const stored = s3.objects.get(issued.key);
+  for (const change of [{ ContentLength: 1 }, { ContentType: 'application/octet-stream' }, { Metadata: {} }]) {
+    s3.objects.set(issued.key, { ...stored, ...change });
+    assert.equal((await post('image', body)).status, 409);
+  }
+  await post('config');
+  assert.equal((await post('image', body)).status, 403);
 });

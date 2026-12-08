@@ -24,7 +24,7 @@ export function storage() {
     }
     if (type === 'CreateMultipartUploadCommand') {
       const UploadId = 'multipart-' + ++counter;
-      uploads.set(UploadId, { Key: key, UploadId, Metadata: input.Metadata, Parts: [] });
+      uploads.set(UploadId, { Key: key, UploadId, Metadata: input.Metadata, ContentType: input.ContentType, Parts: [] });
       return { UploadId };
     }
     if (type === 'ListMultipartUploadsCommand') return { Uploads: [...uploads.values()].filter(o => o.Key.startsWith(input.Prefix)) };
@@ -34,7 +34,7 @@ export function storage() {
     if (!upload || upload.Key !== key) throw Object.assign(Error(), { name: 'NoSuchUpload' });
     if (type === 'ListPartsCommand') return { Parts: upload.Parts };
     if (type === 'CompleteMultipartUploadCommand') {
-      objects.set(key, { Metadata: upload.Metadata, ContentLength: 36 * 1024 ** 2 });
+      objects.set(key, { Metadata: upload.Metadata, ContentType: upload.ContentType, ContentLength: 36 * 1024 ** 2 });
       uploads.delete(input.UploadId); return {};
     }
     if (type === 'AbortMultipartUploadCommand') { uploads.delete(input.UploadId); return {}; }

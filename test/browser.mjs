@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { FILE_SIZE, PART_SIZE } from '../fixture.js';
+import { FILE_SIZE, HEIGHT, MIME_TYPE, NAME, PART_SIZE, WIDTH } from '../fixture.js';
 import { proofServer } from '../server/http.js';
 import { sessions } from '../server/sessions.js';
 import { uploadRoutes } from '../server/uploads.js';
@@ -38,6 +38,7 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
   const s3 = storage();
   const apps = {};
   const issued = new Map();
+  let imageUrl;
   for (const task of ['A', 'B']) {
     const config = { demo: 'sublimate', task, run: 'test', region: 'us-east-1', bucket: 'proof-bucket' };
     const client = new S3Client({ region: config.region, requestChecksumCalculation: 'WHEN_REQUIRED',
@@ -45,7 +46,8 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
     const route = uploadRoutes({ s3, config, sessions: sessions(s3, config),
       presign: async (_, command, settings) => {
         const url = await getSignedUrl(client, command, settings);
-        issued.set(url, task);
+        if (command.constructor.name === 'GetObjectCommand') imageUrl = url;
+        else issued.set(url, task);
         return url;
       } });
     apps[task.toLowerCase()] = proofServer({ ...config, route, scenarios: ['success', 'cancel'] });
@@ -126,7 +128,7 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
   page.on('console', msg => {
     if (msg.type() === 'info' && msg.text().startsWith('[upload trace]')) consoleRows.push(msg.args()[1].jsonValue());
   });
-  await page.addInitScript(() => {
+  await page.addInitScript(filename => {
     window.proofEnvironment = 'Local HTTP fixture';
     window.originalFetch = window.fetch;
     window.originalOpen = XMLHttpRequest.prototype.open;
@@ -134,7 +136,7 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
     let fixture;
     window.fixtureSlices = { sameFile: true, preview: 0, upload: 0 };
     File.prototype.slice = function(start, end, ...args) {
-      if (this.name === 'fixture.bin') {
+      if (this.name === filename) {
         fixture ??= this;
         if (this !== fixture) window.fixtureSlices.sameFile = false;
         if (end - start === 256) window.fixtureSlices.preview++;
@@ -142,7 +144,7 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
       }
       return slice.call(this, start, end, ...args);
     };
-  });
+  }, NAME);
   if (implementation.id === 'ferrumist') await page.addInitScript(() => {
     const instantiate = WebAssembly.instantiate;
     WebAssembly.instantiate = async (...args) => {
@@ -155,6 +157,14 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
   if (implementation !== baseline) query.set('implementation', implementation.id);
   await page.goto(origin + '/a/sublimate/?' + query);
   await page.getByText('Local HTTP fixture', { exact: true }).waitFor();
+  const source = page.getByTestId('source-image');
+  const dimensions = await source.evaluate(async img => {
+    await img.decode();
+    return [img.src.startsWith('blob:'), img.naturalWidth, img.naturalHeight];
+  });
+  assert.deepEqual(dimensions, [true, WIDTH, HEIGHT]);
+  const link = page.getByTestId('s3-image-link');
+  assert.equal(await link.count(), 0);
   let scratch;
   if (recording) {
     await mkdir(destination, { recursive: true });
@@ -253,11 +263,36 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
         hash.update(bytes);
       }
       const digest = hash.digest('hex');
-      assert.equal(digest, '1e2dd1864efa43fa8b6ed4263d9bd4c992c2d1891cfff5dce0e94c289707d69a');
+      assert.equal(digest, '0efe12a4597c32a36b44e2492a93da121a4bf23c70ea9d8269341334d785636b');
       assert.ok(await page.getByText('Upload complete using URLs from both tasks.').isVisible());
+      assert.ok(await link.isVisible());
+      assert.ok(await link.getAttribute('href') === imageUrl, 'Link must use the exact backend presigned GET');
+      assert.equal(await link.getAttribute('target'), '_blank');
+      assert.ok((await link.getAttribute('rel')).split(/\s+/).includes('noreferrer'));
+      assert.ok(!(await page.evaluate(() => JSON.stringify(window.proof))).includes(imageUrl));
+      if (!recording && !exerciseRetry && !lostCompletion) {
+        // Supply the assembled object bytes on the exact locally signed GET.
+        await page.context().route('https://proof-bucket.s3.us-east-1.amazonaws.com/**', async route => {
+          assert.ok(route.request().url() === imageUrl && route.request().method() === 'GET', 'Expected the signed object GET');
+          assert.equal(await route.request().headerValue('referer'), null);
+          await route.fulfill({ contentType: MIME_TYPE, headers: { 'Cache-Control': 'no-store' },
+            body: Buffer.concat(receipts.map(({ partNumber }) => parts.get(partNumber).bytes)) });
+        });
+        const popupReady = page.waitForEvent('popup');
+        await link.click();
+        const popup = await popupReady;
+        const decoded = await popup.locator('img').evaluate(async img => {
+          await img.decode();
+          return [img.naturalWidth, img.naturalHeight];
+        });
+        assert.deepEqual(decoded, [WIDTH, HEIGHT]);
+        await popup.close();
+      }
       verified = ['SHA-256 matched across all six received PUT bodies', digest];
     } else {
       assert.equal(promiseOutcome, 'rejected');
+      assert.equal(await link.count(), 0);
+      assert.equal(imageUrl, undefined);
       assert.deepEqual(receipts.map(part => part.partNumber), [1]);
       assert.ok(heldParts.size > 0);
       assert.ok(s3.sent.some(c => c.type === 'AbortMultipartUploadCommand' && c.input.Key === key));
@@ -342,6 +377,7 @@ if (!recording) test('a resolved add promise must return the configured object k
   await page.getByTestId('outcome').getByText('resolved', { exact: true }).waitFor();
   assert.equal(await page.getByTestId('status').innerText(), 'failed');
   assert.equal(await page.getByTestId('key').innerText(), 'expected-key');
+  assert.equal(await page.getByTestId('s3-image-link').count(), 0);
   assert.ok(await page.getByText('The uploader returned an unexpected object key.').isVisible());
   const proof = await page.evaluate(() => JSON.stringify(window.proof));
   assert.doesNotMatch(proof + await page.locator('body').innerText() + consoleOutput.join(' '), /private-unexpected-value/);
@@ -385,4 +421,27 @@ if (!recording) test('Ferrumist rejects an S3 failure after awaiting the backend
   await page.getByTestId('status').getByText('failed', { exact: true }).waitFor();
   assert.equal(await page.getByTestId('outcome').innerText(), 'rejected');
   assert.deepEqual(actions, ['config', 'start', 'sign', 'abort']);
+});
+
+if (!recording) test('a failed image lookup can be retried and a new run clears its link', async t => {
+  let configs = 0;
+  let lookups = 0;
+  const { root, page } = await demoPage(t, ({ action }) => {
+    if (action === 'config' && ++configs === 1) return { key: 'expected-key', endpoint: '/a/sublimate/api/success' };
+    if (action === 'image' && ++lookups === 2) return { url: 'https://storage.invalid/image' };
+    throw Error('Simulated failure');
+  });
+  await page.route(root + 'implementations/sublimate.js', route => route.fulfill({ contentType: 'text/javascript',
+    body: "export default class { setup() {} async add() { return 'expected-key'; } cancel() {} }" }));
+  await page.goto(root);
+  const link = page.getByTestId('s3-image-link');
+  await page.getByTestId('start').click();
+  await page.getByTestId('status').getByText('complete', { exact: true }).waitFor();
+  assert.equal(await link.count(), 0);
+  await page.getByRole('button', { name: 'Get S3 image link' }).click();
+  await link.waitFor();
+  await page.getByTestId('start').click();
+  await page.getByTestId('status').getByText('failed', { exact: true }).waitFor();
+  assert.equal(await link.count(), 0);
+  assert.equal(lookups, 2);
 });
