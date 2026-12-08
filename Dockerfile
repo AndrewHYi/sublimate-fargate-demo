@@ -2,7 +2,6 @@ FROM node:24-bookworm-slim AS build
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY package*.json ./
-COPY packages/ferrumist/package.json ./packages/ferrumist/package.json
 RUN npm ci
 COPY . .
 RUN npm run build && npm prune --omit=dev
