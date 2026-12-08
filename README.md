@@ -25,10 +25,11 @@ Filter the browser console for `[upload trace]` to see the same events with the 
 
 ## Run the local tests
 
-Use Node 22 or newer. The HTTP tests exercise the AWS SDK presigner, retry recovery, cancellation races and object authorization. The Chromium tests run the built app with both task handlers and a local S3 fixture. They verify the uploaded bytes and cancel after the first part succeeds. The tests use invented task credentials.
+Use Node 24. The HTTP tests exercise the SDK presigner, retry recovery, cancellation races and object authorization. Chromium runs the built demo for Sublimate and every registered uploader against two task handlers with invented credentials. It checks a successful upload, cancellation during transfer and persistent storage denial. The production dependency audit fails on high or critical advisories. [Required checks for contributing an uploader](./CONTRIBUTING.md)
 
 ```sh
 npm ci
+npm run test:security
 npm test
 npx playwright install chromium
 npm run test:browser
