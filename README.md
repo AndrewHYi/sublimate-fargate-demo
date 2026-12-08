@@ -35,3 +35,10 @@ npm run test:browser
 ## Run in the proof stack
 
 Build with `npm run build` and serve with `npm start`. Set `TASK_ID` to `A` or `B` and supply `S3_BUCKET`, `AWS_REGION` and `RUN_ID`. The default port is 3001. The health check is `GET /healthz`. Open `/a/sublimate/?scenario=success` or `/a/sublimate/?scenario=cancel` and click **Upload fixture**. The cancel button becomes available once the library accepts the file. The proof runner holds outstanding parts during its cancellation check. [Deployment and teardown](https://github.com/AndrewHYi/nr-fargate-lb-sign-research)
+
+
+## Try another implementation
+
+The default demo uses the pinned Sublimate library. **Serial Fetch** uses independent native fetch code and signs one part at a time. Select a module in the demo navigation, or open `/a/sublimate/?scenario=success&implementation=serial-fetch`.
+
+Run `node scripts/add-implementation.mjs team-uploader "Team uploader"` to scaffold an editable candidate and register it. The parent harness runs success and cancellation against the pinned catalog, verifies real storage responses and records results per implementation. [Contributor walkthrough](https://github.com/AndrewHYi/nr-fargate-lb-sign-research/blob/main/docs/add-an-implementation.md)
