@@ -1,9 +1,13 @@
 import { build } from 'esbuild';
-import { copyFile, writeFile } from 'node:fs/promises';
+import { copyFile, readFile, writeFile } from 'node:fs/promises';
 import { readCatalog } from './implementations/catalog.mjs';
+import { checkPackagePin } from './implementations/package-pin.mjs';
 
-const catalog = await readCatalog('implementations');
-const implementations = [{ id: 'sublimate', label: 'Sublimate' }, ...catalog];
+const manifest = JSON.parse(await readFile('package.json'));
+const lock = JSON.parse(await readFile('package-lock.json'));
+const registered = await readCatalog('implementations', { packages: true });
+const catalog = registered.map(({ id, label }) => ({ id, label }));
+const implementations = [{ id: 'sublimate', label: 'Sublimate', package: 'sublimate' }, ...registered];
 const options = {
   bundle: true, minify: true, platform: 'browser', format: 'esm', target: 'es2022',
   define: { 'process.env.NODE_ENV': '"production"', __VUE_OPTIONS_API__: 'false',
@@ -14,8 +18,11 @@ const options = {
 const entryPoints = { sublimate: 'web/sublimate.js', ...Object.fromEntries(catalog.map(({ id }) =>
   [id, 'implementations/' + id + '/index.js'])) };
 const { metafile } = await build({ ...options, entryPoints, outdir: 'dist/implementations', metafile: true });
-for (const [file, info] of Object.entries(metafile.outputs)) {
-  if (!info.exports?.includes('default')) throw Error('Expected a default uploader export from ' + info.entryPoint + ' for ' + file);
+for (const candidate of implementations) {
+  const info = metafile.outputs['dist/implementations/' + candidate.id + '.js'];
+  if (!info?.exports.includes('default')) throw Error('Expected a default uploader export for ' + candidate.id);
+  // Serial Fetch is the original in-tree comparison.
+  if (candidate.package) checkPackagePin(candidate.package, info.inputs, manifest, lock);
 }
 
 const entries = implementations.map(entry =>
