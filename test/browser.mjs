@@ -341,10 +341,14 @@ if (!recording) test('implementation catalog, navigation and explicit selection 
   const nav = page.getByRole('navigation', { name: 'Demo apps' });
   const current = nav.locator('[aria-current=page]');
   assert.equal(await current.innerText(), 'After · Sublimate');
+  await page.setViewportSize({ width: 375, height: 760 });
   for (const { id, label } of catalog) {
     await nav.locator('a[data-implementation="' + id + '"]').click();
     assert.equal(await current.innerText(), label);
     assert.equal(await page.getByTestId('implementation').getAttribute('data-implementation'), id);
+    assert.ok(await page.getByTestId('start').evaluate(button =>
+      document.documentElement.scrollWidth === innerWidth && button.getBoundingClientRect().bottom <= innerHeight),
+      'Source preview and upload controls should fit the mobile viewport');
     const scenario = await page.locator('#scenario').inputValue() === 'success' ? 'cancel' : 'success';
     await page.locator('#scenario').selectOption(scenario);
     await page.waitForURL(root + '?scenario=' + scenario + '&implementation=' + id);

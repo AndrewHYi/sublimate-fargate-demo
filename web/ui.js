@@ -113,8 +113,7 @@ export function mount({ implementation, scenarios, scenario, upload }) {
     return h('main', [h('div', { class: 'upload-workspace' }, [
       h('header', [h('p', { class: 'project' }, environment),
         h('h1', { 'data-testid': 'implementation', 'data-implementation': implementation.id }, implementation.label + ' upload'),
-        purpose && h('p', purpose),
-        h('p', scenarios[scenario].description)]),
+        purpose && h('p', purpose)]),
       h('figure', { class: 'source-image' }, [
         h('img', { src: sourceUrl, 'data-testid': 'source-image', alt: 'Test card with six numbered color bands, one per upload part',
           width: WIDTH, height: HEIGHT }),
@@ -133,6 +132,7 @@ export function mount({ implementation, scenarios, scenario, upload }) {
         disabled: state.status === 'uploading' }, 'Upload test image'),
         h('button', { 'data-testid': 'cancel', class: 'secondary', onClick: cancel,
           disabled: !state.canCancel }, 'Cancel')])]),
+      h('p', { class: 'scenario-description' }, scenarios[scenario].description),
       h('div', { class: 'row' }, [h('label', { for: 'progress' }, 'Progress'), h('span', state.progress + '%')]),
       h('progress', { id: 'progress', 'data-testid': 'progress', max: 100, value: state.progress }),
       h('table', { 'data-testid': 'tasks' }, [
