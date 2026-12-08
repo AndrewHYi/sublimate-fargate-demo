@@ -43,4 +43,6 @@ Build with `npm run build` and serve with `npm start`. Set `TASK_ID` to `A` or `
 
 **Demo 3 (Serial Fetch)** keeps that signing API and swaps the browser uploader. It requests one URL, uploads that part with native `fetch()`, then waits for S3 before requesting the next. Each part gets one attempt. Select **Serial Fetch** in the navigation to see an independently written uploader run against the same fixture, Fargate tasks, and integration tests.
 
+**Demo 4 (Ferrumist)** tests the same signing API with a Rust/WebAssembly dependency. Rust requests URLs in pairs and uploads the parts in order using browser fetch. Task B signs the last pair, so the trace shows parts 5 and 6 under B. The Rust source, versioned browser package, rebuild instructions and tests live together. [Ferrumist source and build guide](./packages/ferrumist/)
+
 Run `node scripts/add-implementation.mjs team-uploader "Team uploader"` to scaffold an editable candidate and register it. The parent harness runs success and cancellation against the pinned catalog, verifies real storage responses and records results per implementation. [Contributor walkthrough](https://github.com/AndrewHYi/nr-fargate-lb-sign-research/blob/main/docs/add-an-implementation.md)

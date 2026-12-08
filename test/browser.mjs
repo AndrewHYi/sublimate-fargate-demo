@@ -22,13 +22,18 @@ const viewport = { width: 1000, height: 760 };
 
 const catalog = JSON.parse(await readFile(new URL('../dist/implementations.json', import.meta.url)));
 const baseline = { id: 'sublimate', label: 'Sublimate' };
-const cases = (recording ? [baseline] : [baseline, ...catalog]).flatMap(implementation =>
-  (implementation === baseline && !recording ? ['success', 'cancel', 'retry'] : ['success', 'cancel'])
-    .map(name => ({ implementation, name })));
+const cases = (recording ? [baseline] : [baseline, ...catalog]).flatMap(implementation => {
+  const names = ['success', 'cancel'];
+  if (!recording && implementation === baseline) names.push('retry');
+  if (!recording && implementation.id === 'ferrumist') names.push('lost-completion');
+  return names.map(name => ({ implementation, name }));
+});
 
 for (const { implementation, name } of cases) test('built Vue app and SDK URLs in Chromium: ' + implementation.id + ' ' + name, { timeout: 45_000 }, async t => {
   const exerciseRetry = name === 'retry';
-  const scenario = exerciseRetry ? 'success' : name;
+  const lostCompletion = name === 'lost-completion';
+  const scenario = exerciseRetry || lostCompletion ? 'success' : name;
+  const completionRequests = [];
   let retrySent = false;
   const s3 = storage();
   const apps = {};
@@ -70,6 +75,14 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
       const request = route.request();
       const url = new URL(request.url());
       if (url.origin === origin) {
+        if (lostCompletion && url.pathname.endsWith('/complete')) {
+          completionRequests.push(request.postDataJSON());
+          if (completionRequests.length === 1) {
+            const committed = await route.fetch();
+            assert.equal(committed.status(), 200);
+            return route.abort('connectionreset');
+          }
+        }
         if (url.pathname.startsWith('/a/sublimate/implementations/')) {
           loadedModules.push(url.pathname);
           if (url.pathname !== selectedModule) return route.fulfill({ contentType: 'text/javascript',
@@ -84,7 +97,7 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
       if (implementation === baseline || n === 6) assert.equal(task, n === 6 ? 'B' : 'A');
       assert.equal(request.method(), 'PUT');
       if (implementation === baseline) assert.equal(request.resourceType(), 'xhr');
-      if (implementation.id === 'serial-fetch') assert.equal(request.resourceType(), 'fetch');
+      if (['serial-fetch', 'ferrumist'].includes(implementation.id)) assert.equal(request.resourceType(), 'fetch');
       assert.ok(url.searchParams.get('X-Amz-Credential').startsWith('local-' + task + '/'));
       assert.ok(url.searchParams.get('X-Amz-Security-Token') === 'token-' + task);
       if (exerciseRetry && n === 3 && !retrySent) {
@@ -130,6 +143,14 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
       return slice.call(this, start, end, ...args);
     };
   });
+  if (implementation.id === 'ferrumist') await page.addInitScript(() => {
+    const instantiate = WebAssembly.instantiate;
+    WebAssembly.instantiate = async (...args) => {
+      const result = await instantiate(...args);
+      window.rustUploadExport = typeof result.instance.exports.upload;
+      return result;
+    };
+  });
   const query = new URLSearchParams({ scenario });
   if (implementation !== baseline) query.set('implementation', implementation.id);
   await page.goto(origin + '/a/sublimate/?' + query);
@@ -157,6 +178,7 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
       document.querySelector('[data-testid=status]').textContent), undefined, { timeout: 20_000 });
     if (error) throw error;
     assert.deepEqual(loadedModules, [selectedModule]);
+    if (implementation.id === 'ferrumist') assert.equal(await page.evaluate(() => window.rustUploadExport), 'function');
     assert.equal(await page.getByTestId('implementation').getAttribute('data-implementation'), implementation.id);
     assert.equal(await page.evaluate(() => window.proof.implementation), implementation.id);
     assert.ok(await page.evaluate(() => window.fetch === window.originalFetch && XMLHttpRequest.prototype.open === window.originalOpen));
@@ -209,12 +231,19 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
       if (implementation === baseline)
         assert.deepEqual(events, [{ type: 'signed', task: 'A', partNumbers: [1,2,3,4,5] },
           { type: 'signed', task: 'B', partNumbers: [6] }]);
+      if (implementation.id === 'ferrumist') assert.deepEqual(events.map(e => [e.task, e.partNumbers]),
+        [['A', [1, 2]], ['A', [3, 4]], ['B', [5, 6]]]);
       assert.deepEqual(receipts.map(part => part.partNumber), [1, 2, 3, 4, 5, 6]);
       assert.ok(receipts.some(part => part.task === 'A'));
       assert.equal(receipts[5].task, 'B');
       assert.equal(s3.objects.get(key).ContentLength, FILE_SIZE);
       const hash = createHash('sha256');
       const completion = s3.sent.find(c => c.type === 'CompleteMultipartUploadCommand' && c.input.Key === key);
+      if (lostCompletion) {
+        assert.equal(completionRequests.length, 2);
+        assert.deepEqual(completionRequests[0], completionRequests[1]);
+        assert.equal(s3.sent.filter(c => c.type === 'CompleteMultipartUploadCommand').length, 1);
+      }
       const manifest = completion.input.MultipartUpload.Parts;
       assert.deepEqual(manifest.map(p => p.PartNumber), [1, 2, 3, 4, 5, 6]);
       for (const { PartNumber, ETag, ChecksumSHA256 } of manifest) {
@@ -316,4 +345,44 @@ if (!recording) test('a resolved add promise must return the configured object k
   assert.ok(await page.getByText('The uploader returned an unexpected object key.').isVisible());
   const proof = await page.evaluate(() => JSON.stringify(window.proof));
   assert.doesNotMatch(proof + await page.locator('body').innerText() + consoleOutput.join(' '), /private-unexpected-value/);
+});
+
+if (!recording) test('Ferrumist fails before starting an upload when Wasm cannot initialize', async t => {
+  const actions = [];
+  const { root, page } = await demoPage(t, ({ action }) => {
+    actions.push(action);
+    return { key: 'fixture.bin', endpoint: '/a/sublimate/api/success' };
+  });
+  await page.addInitScript(() => {
+    WebAssembly.instantiate = async () => { throw Error('Wasm unavailable in this test'); };
+  });
+  await page.goto(root + '?implementation=ferrumist');
+  await page.getByTestId('start').click();
+  await page.getByTestId('status').getByText('failed', { exact: true }).waitFor();
+  assert.deepEqual(actions, ['config']);
+});
+
+if (!recording) test('Ferrumist rejects an S3 failure after awaiting the backend abort', async t => {
+  const actions = [];
+  const { root, page } = await demoPage(t, ({ action, body }) => {
+    actions.push(action);
+    if (action === 'config') return { key: 'fixture.bin', endpoint: '/a/sublimate/api/success' };
+    if (action === 'start') return { key: 'fixture.bin', uploadId: 'sample' };
+    if (action === 'sign') return { urls: body.partNumbers.map(partNumber => ({
+      partNumber, url: 'http://127.0.0.1/put/' + partNumber, checksumSHA256: 'test',
+    })) };
+    if (action === 'abort') {
+      assert.equal(body.uploadId, 'sample');
+      assert.equal(body.key, 'fixture.bin');
+      return {};
+    }
+    assert.fail('Unexpected API operation ' + action);
+  });
+  await page.route('http://127.0.0.1/put/*', route => route.fulfill({status: 503,
+    headers: {'Access-Control-Allow-Origin': new URL(root).origin}, body: '<Error><Code>SlowDown</Code></Error>'}));
+  await page.goto(root + '?implementation=ferrumist');
+  await page.getByTestId('start').click();
+  await page.getByTestId('status').getByText('failed', { exact: true }).waitFor();
+  assert.equal(await page.getByTestId('outcome').innerText(), 'rejected');
+  assert.deepEqual(actions, ['config', 'start', 'sign', 'abort']);
 });

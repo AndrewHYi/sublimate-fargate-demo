@@ -1,3 +1,10 @@
 [
-  { "id": "serial-fetch", "label": "Serial Fetch" }
+  {
+    "id": "serial-fetch",
+    "label": "Serial Fetch"
+  },
+  {
+    "id": "ferrumist",
+    "label": "Ferrumist"
+  }
 ]

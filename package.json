@@ -17,6 +17,7 @@
   "dependencies": {
     "@aws-sdk/client-s3": "3.1186.0",
     "@aws-sdk/s3-request-presigner": "3.1186.0",
+    "@sublimate-demo/ferrumist": "file:packages/ferrumist",
     "sublimate": "git+https://github.com/AndrewHYi/sublimate.git#e6782b503b842f99d9c0de0804e744e744e050f7",
     "vue": "3.5.47"
   },

@@ -6,6 +6,7 @@ import { fixtureFile } from '../fixture.js';
 const demoPurpose = new Map([
   ['sublimate', 'Demo 2 demonstrates the signing fix that Serial Fetch reuses in Demo 3. Sublimate requests URLs in batches of up to five, uploads up to five parts in parallel with XHR, and retries transient failures.'],
   ['serial-fetch', 'Demo 3 swaps Sublimate for Serial Fetch to test another uploader with the same signing fix as Demo 2. Serial Fetch requests one URL, uploads that part with fetch, and waits for S3 before requesting the next. Each part gets one attempt.'],
+  ['ferrumist', 'Demo 4 uses the same signing fix as Sublimate. Ferrumist runs the upload in Rust compiled to WebAssembly. It requests two part URLs at a time and uses browser fetch to send each part in order. On a completed upload, task B signs parts 5 and 6.'],
 ]);
 
 export function mount({ implementation, scenarios, scenario, upload }) {
