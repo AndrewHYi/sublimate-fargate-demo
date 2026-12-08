@@ -49,6 +49,7 @@ const cases = (recording ? [baseline] : [baseline, ...catalog]).flatMap(implemen
 for (const { implementation, name } of cases) test('built Vue app and SDK URLs in Chromium: ' + implementation.id + ' ' + name, { timeout: 45_000 }, async t => {
   const exerciseRetry = name === 'retry';
   const lostCompletion = name === 'lost-completion';
+  const patchedEvaporate = implementation.id === 'evaporate-patched';
   const denied = name === 'denied';
   const scenario = name === 'cancel' ? 'cancel' : 'success';
   const expectComplete = scenario === 'success' && !denied;
@@ -102,6 +103,8 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
       const request = route.request();
       const url = new URL(request.url());
       if (url.origin === origin) {
+        if (patchedEvaporate && url.pathname.endsWith('/sign'))
+          assert.equal(request.postDataJSON().partNumbers.length, 1);
         if (denied && url.pathname.endsWith('/abort')) await hold;
         if (lostCompletion && url.pathname.endsWith('/complete')) {
           completionRequests.push(request.postDataJSON());
@@ -123,9 +126,9 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
       const signature = issued.get(url.href);
       assert.ok(signature, 'Browser PUT must use the exact URL from the issuing task');
       const { task, checksum } = signature;
-      if (implementation === baseline || n === 6) assert.equal(task, n === 6 ? 'B' : 'A');
+      if (implementation === baseline || patchedEvaporate || n === 6) assert.equal(task, n === 6 ? 'B' : 'A');
       assert.equal(request.method(), 'PUT');
-      if (implementation === baseline) assert.equal(request.resourceType(), 'xhr');
+      if (implementation === baseline || patchedEvaporate) assert.equal(request.resourceType(), 'xhr');
       if (['serial-fetch', 'ferrumist'].includes(implementation.id)) assert.equal(request.resourceType(), 'fetch');
       assert.ok(url.searchParams.get('X-Amz-Credential').startsWith('local-' + task + '/'));
       assert.ok(url.searchParams.get('X-Amz-Security-Token') === 'token-' + task);
@@ -291,6 +294,10 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
           { type: 'signed', task: 'B', partNumbers: [6] }]);
       if (implementation.id === 'ferrumist') assert.deepEqual(events.map(e => [e.task, e.partNumbers]),
         [['A', [1, 2]], ['A', [3, 4]], ['B', [5, 6]]]);
+      if (patchedEvaporate) {
+        const batches = events.map(event => event.partNumbers).sort(([a], [b]) => a - b);
+        assert.deepEqual(batches, [[1], [2], [3], [4], [5], [6]]);
+      }
       assert.deepEqual(receipts.map(part => part.partNumber), [1, 2, 3, 4, 5, 6]);
       assert.ok(receipts.some(part => part.task === 'A'));
       assert.equal(receipts[5].task, 'B');
