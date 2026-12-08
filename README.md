@@ -13,6 +13,14 @@ The app shows which task issued each URL, which parts received a successful PUT 
 
 The commercial proof uses the same fixture as the stock Evaporate comparison. Each byte at offset `i` equals `i % 251`. The full-object SHA-256 is `1e2dd1864efa43fa8b6ed4263d9bd4c992c2d1891cfff5dce0e94c289707d69a`. [Commercial AWS recordings and results](./recordings/README.md) · [Stock Evaporate comparison](https://github.com/AndrewHYi/evaporate-fargate-demo)
 
+## Inspect an upload
+
+Select a tile under **Fixture bytes** to inspect the start of that part. The 32 × 8 image uses one grayscale pixel per byte from the first 256 bytes. The hex row shows the first 16 bytes and their starting offset. The preview and uploader read the same browser File.
+
+Click **Upload fixture** to start a fresh **Developer trace**. Elapsed times begin at the click. Follow the start response, both URL issuers, the status of each S3 PUT and the backend completion response. Clicking **Cancel** during an upload shows interrupted requests, the backend abort response and the rejected upload promise. A transient failure adds a retry event when the library schedules another request.
+
+Filter the browser console for `[upload trace]` to see the same events with the demo, scenario and page-local run number. Inspect `window.proof.trace` for the current run. Each API response row with a `requestId` can be matched to the Fargate task’s `upload-api` event in CloudWatch Logs. Direct S3 PUT rows identify the signer, part, HTTP status and recognized S3 error code.
+
 ## Run the local tests
 
 Use Node 22 or newer. The HTTP tests exercise the AWS SDK presigner, retry recovery, cancellation races and object authorization. The Chromium tests run the built app with both task handlers and a local S3 fixture. They verify the uploaded bytes and cancel after the first part succeeds. The tests use invented task credentials.

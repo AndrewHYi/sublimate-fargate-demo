@@ -1,4 +1,6 @@
 import { createApp, h, reactive } from 'vue';
+import { fixtureInspector } from './inspector.js';
+import { startTrace } from './trace.js';
 import { fixtureFile } from '../fixture.js';
 
 export function mount({ name, scenarios, upload, allowCancel = false }) {
@@ -6,9 +8,12 @@ export function mount({ name, scenarios, upload, allowCancel = false }) {
     ? window.proofEnvironment : 'Fargate signing research';
   const requested = new URLSearchParams(location.search).get('scenario');
   const scenario = Object.hasOwn(scenarios, requested) ? requested : Object.keys(scenarios)[0];
-  const proof = reactive({ key: '', requestId: '', events: [], accepted: [], promiseOutcome: null });
+  const proof = reactive({ key: '', requestId: '', events: [], accepted: [], promiseOutcome: null, trace: [] });
   window.proof = proof;
   const state = reactive({ status: 'idle', progress: 0, message: '', canCancel: false });
+  let fixture;
+  const file = () => fixture ??= fixtureFile();
+  let run = 0;
   let cancelUpload;
   let cancellation;
   async function cancel() {
@@ -22,26 +27,36 @@ export function mount({ name, scenarios, upload, allowCancel = false }) {
     Object.assign(proof, { key: '', requestId: '', events: [], accepted: [], promiseOutcome: null });
     Object.assign(state, { status: 'uploading', progress: 0, message: '', canCancel: false });
     cancellation = null;
+    proof.trace = [];
+    const trace = startTrace(name, scenario, ++run, proof.trace);
+    trace('Upload started');
     try {
       const endpoint = '/a/' + name.toLowerCase() + '/api/' + scenario;
+      trace('Config requested');
       const response = await fetch(endpoint + '/config', { method: 'POST',
         headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      trace('Config response', { task: response.headers.get('X-Proof-Task'), status: response.status,
+        requestId: response.headers.get('X-Demo-Request-Id') });
       if (!response.ok) throw Error('Config failed');
       const config = await response.json();
       proof.key = config.key;
       proof.requestId = config.requestId;
-      await upload({ config, scenario, file: fixtureFile(), proof,
+      await upload({ config, scenario, file: file(), proof, trace,
         progress: ratio => { state.progress = Math.round(ratio * 100); },
         signed(task, partNumbers) { proof.events.push({ type: 'signed', task, partNumbers }); },
         failure(code, partNumber, task) {
           proof.events.push({ type: 's3-error', code, partNumber, task });
           state.message = 'S3 returned ' + code + ' for part ' + partNumber + ' signed by task ' + task + '.';
         },
-        ready(fn) { cancelUpload = fn; state.canCancel = allowCancel; },
+        ready(fn) {
+          cancelUpload = () => { trace('Cancel requested'); return fn(); };
+          state.canCancel = allowCancel;
+        },
       });
       state.progress = 100;
       state.status = 'complete';
     } catch {
+      if (!proof.promiseOutcome) trace('Upload setup failed');
       if (cancellation) {
         try { await cancellation; state.status = 'cancelled'; }
         catch { state.status = 'failed'; state.message = 'Cleanup could not be confirmed.'; }
@@ -61,7 +76,7 @@ export function mount({ name, scenarios, upload, allowCancel = false }) {
     const byNumber = numbers => [...new Set(numbers)].sort((a, b) => a - b).join(', ') || '—';
     const mixedComplete = state.status === 'complete' && [1, 2, 3, 4, 5, 6].every(n =>
       proof.accepted.some(part => part.partNumber === n && part.task === (n === 6 ? 'B' : 'A')));
-    return h('main', [
+    return h('main', [h('div', { class: 'upload-workspace' }, [
       h('header', [h('p', { class: 'project' }, environment), h('h1', name + ' upload'),
         h('p', scenarios[scenario].description)]),
       h('div', { class: 'setup' }, [h('div', [h('label', { for: 'scenario' }, 'Scenario'),
@@ -87,6 +102,6 @@ export function mount({ name, scenarios, upload, allowCancel = false }) {
         h('dt', 'Upload promise'), h('dd', { 'data-testid': 'outcome' }, proof.promiseOutcome || '—'),
         h('dt', 'Object key'), h('dd', { 'data-testid': 'key' }, proof.key || '—')]),
       state.message && h('p', { role: 'status' }, state.message),
-    ]);
+    ]), fixtureInspector(file(), proof.trace)]);
   }; } }).mount('#app');
 }
