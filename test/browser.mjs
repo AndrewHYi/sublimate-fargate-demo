@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { inspect } from 'node:util';
 import { chromium } from 'playwright';
 import { S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -20,10 +21,26 @@ const recording = process.argv.includes('--record-local');
 const destination = fileURLToPath(new URL('../recordings/local/', import.meta.url));
 const viewport = { width: 1000, height: 760 };
 
+// Only app-authored console calls have arguments. Browser network diagnostics can include URLs.
+const privateFixtureData = /AWS4-|X-Amz-|test-only|token-[AB]|local-[AB]|fixture-private-denial-marker/i;
+function monitorConsolePrivacy(page) {
+  const checks = [];
+  page.on('console', message => {
+    const args = message.args();
+    if (!args.length) return;
+    checks.push(Promise.all(args.map(arg => arg.jsonValue())).then(values => {
+      const details = inspect(values, { depth: null, maxStringLength: null, maxArrayLength: null });
+      return !privateFixtureData.test(message.text()) && !privateFixtureData.test(details);
+    }, () => false));
+  });
+  return async () => assert.ok((await Promise.all(checks)).every(Boolean),
+    'Application console arguments must be inspectable and free of private fixture data');
+}
+
 const catalog = JSON.parse(await readFile(new URL('../dist/implementations.json', import.meta.url)));
 const baseline = { id: 'sublimate', label: 'Sublimate' };
 const cases = (recording ? [baseline] : [baseline, ...catalog]).flatMap(implementation => {
-  const names = ['success', 'cancel'];
+  const names = recording ? ['success', 'cancel'] : ['success', 'cancel', 'denied'];
   if (!recording && implementation === baseline) names.push('retry');
   if (!recording && implementation.id === 'ferrumist') names.push('lost-completion');
   return names.map(name => ({ implementation, name }));
@@ -32,7 +49,11 @@ const cases = (recording ? [baseline] : [baseline, ...catalog]).flatMap(implemen
 for (const { implementation, name } of cases) test('built Vue app and SDK URLs in Chromium: ' + implementation.id + ' ' + name, { timeout: 45_000 }, async t => {
   const exerciseRetry = name === 'retry';
   const lostCompletion = name === 'lost-completion';
-  const scenario = exerciseRetry || lostCompletion ? 'success' : name;
+  const denied = name === 'denied';
+  const scenario = name === 'cancel' ? 'cancel' : 'success';
+  const expectComplete = scenario === 'success' && !denied;
+  let deniedPuts = 0;
+  const deniedActions = [];
   const completionRequests = [];
   let retrySent = false;
   const s3 = storage();
@@ -43,13 +64,17 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
     const config = { demo: 'sublimate', task, run: 'test', region: 'us-east-1', bucket: 'proof-bucket' };
     const client = new S3Client({ region: config.region, requestChecksumCalculation: 'WHEN_REQUIRED',
       credentials: { accessKeyId: 'local-' + task, secretAccessKey: 'test-only', sessionToken: 'token-' + task } });
-    const route = uploadRoutes({ s3, config, sessions: sessions(s3, config),
+    const upload = uploadRoutes({ s3, config, sessions: sessions(s3, config),
       presign: async (_, command, settings) => {
         const url = await getSignedUrl(client, command, settings);
         if (command.constructor.name === 'GetObjectCommand') imageUrl = url;
-        else issued.set(url, task);
+        else issued.set(url, { task, checksum: command.input.ChecksumSHA256 });
         return url;
       } });
+    const route = async request => {
+      if (denied) deniedActions.push(request.action);
+      return upload(request);
+    };
     apps[task.toLowerCase()] = proofServer({ ...config, route, scenarios: ['success', 'cancel'] });
   }
   const gateway = createServer((req, res) => {
@@ -77,6 +102,7 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
       const request = route.request();
       const url = new URL(request.url());
       if (url.origin === origin) {
+        if (denied && url.pathname.endsWith('/abort')) await hold;
         if (lostCompletion && url.pathname.endsWith('/complete')) {
           completionRequests.push(request.postDataJSON());
           if (completionRequests.length === 1) {
@@ -94,14 +120,26 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
       }
       assert.equal(url.origin, 'https://proof-bucket.s3.us-east-1.amazonaws.com');
       const n = Number(url.searchParams.get('partNumber'));
-      const task = issued.get(url.href);
-      assert.ok(task === 'A' || task === 'B', 'browser PUT must use the exact URL from the issuing task');
+      const signature = issued.get(url.href);
+      assert.ok(signature, 'Browser PUT must use the exact URL from the issuing task');
+      const { task, checksum } = signature;
       if (implementation === baseline || n === 6) assert.equal(task, n === 6 ? 'B' : 'A');
       assert.equal(request.method(), 'PUT');
       if (implementation === baseline) assert.equal(request.resourceType(), 'xhr');
       if (['serial-fetch', 'ferrumist'].includes(implementation.id)) assert.equal(request.resourceType(), 'fetch');
       assert.ok(url.searchParams.get('X-Amz-Credential').startsWith('local-' + task + '/'));
       assert.ok(url.searchParams.get('X-Amz-Security-Token') === 'token-' + task);
+      const bytes = request.postDataBuffer();
+      assert.equal(bytes.length, PART_SIZE);
+      assert.ok(url.searchParams.get('X-Amz-SignedHeaders').split(';').includes('x-amz-checksum-sha256'));
+      assert.ok(await request.headerValue('x-amz-checksum-sha256') === checksum,
+        'Every PUT must send the exact checksum bound by its issuing task');
+      assert.equal(createHash('sha256').update(bytes).digest('base64'), checksum, 'PUT bytes must match the signed checksum');
+      if (denied) {
+        deniedPuts++;
+        return route.fulfill({ status: 403, headers: { 'Access-Control-Allow-Origin': origin },
+          body: '<Error><Code>AccessDenied</Code><Message>fixture-private-denial-marker</Message></Error>' });
+      }
       if (exerciseRetry && n === 3 && !retrySent) {
         retrySent = true;
         return route.fulfill({ status: 503, headers: { 'Access-Control-Allow-Origin': origin },
@@ -113,10 +151,6 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
         await hold;
         return route.abort().catch(() => {});
       }
-      const bytes = request.postDataBuffer();
-      assert.equal(bytes.length, PART_SIZE);
-      assert.ok(url.searchParams.get('X-Amz-SignedHeaders').split(';').includes('x-amz-checksum-sha256'));
-      assert.equal(await request.headerValue('x-amz-checksum-sha256'), createHash('sha256').update(bytes).digest('base64'));
       parts.set(n, { bytes, task });
       const etag = '"' + createHash('md5').update(bytes).digest('hex') + '"';
       if (recording) await delay(450); // Uniform fixture response latency makes in-flight PUTs readable.
@@ -124,6 +158,7 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
         ETag: etag }, body: '' });
     } catch (e) { error ??= e; return route.abort().catch(() => {}); }
   });
+  const assertConsolePrivacy = monitorConsolePrivacy(page);
   const consoleRows = [];
   page.on('console', msg => {
     if (msg.type() === 'info' && msg.text().startsWith('[upload trace]')) consoleRows.push(msg.args()[1].jsonValue());
@@ -183,6 +218,15 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
       await page.waitForFunction(() => window.proof.accepted.some(p => p.partNumber === 1));
       if (recording) await delay(900);
       await page.getByTestId('cancel').click();
+    } else if (denied) {
+      await Promise.all([
+        page.waitForRequest(request => request.url() === origin + '/a/sublimate/api/success/abort' && request.method() === 'POST'),
+        page.getByTestId('start').click(),
+      ]);
+      // The abort response cannot arrive until released. add() must still be pending.
+      assert.equal(await page.evaluate(() => window.proof.promiseOutcome), null);
+      assert.equal(await page.getByTestId('status').textContent(), 'uploading');
+      release();
     } else { await page.getByTestId('start').click(); }
     await page.waitForFunction(() => ['failed', 'cancelled', 'complete'].includes(
       document.querySelector('[data-testid=status]').textContent), undefined, { timeout: 20_000 });
@@ -194,6 +238,10 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
     assert.ok(await page.evaluate(() => window.fetch === window.originalFetch && XMLHttpRequest.prototype.open === window.originalOpen));
     const { key, events, accepted, promiseOutcome } = await page.evaluate(() => JSON.parse(JSON.stringify(window.proof)));
     const rows = await page.evaluate(() => window.proof.trace);
+    await assertConsolePrivacy();
+    const traceText = JSON.stringify(rows);
+    assert.ok(!privateFixtureData.test(traceText) && !/https?:|runs\/|test-upload|Local fixture mismatch/i.test(traceText),
+      'Upload trace must contain only sanitized fixture details');
     const eventsTable = page.getByRole('table', { name: 'Upload events' });
     assert.deepEqual(await eventsTable.locator('tbody tr td:nth-child(2)').allTextContents(), rows.map(row => row.action));
     assert.deepEqual(await Promise.all(consoleRows), rows.map(row => ({ demo: implementation.label, scenario, ...row })));
@@ -202,7 +250,6 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
     assert.equal(slices.sameFile, true);
     assert.equal(slices.preview, 6);
     assert.ok(slices.upload > 0);
-    assert.doesNotMatch(JSON.stringify(rows), /https?:|runs\/|AWS4-|X-Amz-|test-only|token-[AB]|local-[AB]|test-upload|Local fixture mismatch/i);
     const apiResponses = rows.filter(row => row.action === 'Config response' || /^API .+ response$/.test(row.action));
     assert.ok(apiResponses.every(row => typeof row.requestId === 'string' && /^[a-f0-9-]{36}$/.test(row.requestId)));
     assert.equal(new Set(apiResponses.map(row => row.requestId)).size, apiResponses.length);
@@ -221,7 +268,7 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
     for (const { task, partNumber } of receipts) {
       assert.ok(events.some(event => event.type === 'signed' && event.task === task && event.partNumbers.includes(partNumber)));
     }
-    assert.ok(rows.some(row => row.action === 'API ' + (scenario === 'success' ? 'complete' : 'abort') + ' response' &&
+    assert.ok(rows.some(row => row.action === 'API ' + (expectComplete ? 'complete' : 'abort') + ' response' &&
       row.task === 'A' && row.status === 200));
     assert.equal(rows.at(-1).action, 'Upload promise ' + promiseOutcome);
     if (scenario === 'cancel') {
@@ -234,9 +281,10 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
       assert.ok(rows.some(row => row.action === 'Retry scheduled'));
     }
     let verified;
-    assert.equal(await page.getByTestId('status').textContent(), scenario === 'success' ? 'complete' : 'cancelled');
+    const expectedStatus = denied ? 'failed' : scenario === 'cancel' ? 'cancelled' : 'complete';
+    assert.equal(await page.getByTestId('status').textContent(), expectedStatus);
     assert.equal(s3.uploads.size, 0);
-    if (scenario === 'success') {
+    if (expectComplete) {
       assert.equal(promiseOutcome, 'resolved');
       if (implementation === baseline)
         assert.deepEqual(events, [{ type: 'signed', task: 'A', partNumbers: [1,2,3,4,5] },
@@ -293,13 +341,21 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
       assert.equal(promiseOutcome, 'rejected');
       assert.equal(await link.count(), 0);
       assert.equal(imageUrl, undefined);
-      assert.deepEqual(receipts.map(part => part.partNumber), [1]);
-      assert.ok(heldParts.size > 0);
+      if (denied) {
+        assert.ok(deniedPuts > 0 && puts.some(row => row.status === 403 && row.code === 'AccessDenied'),
+          'The storage fixture must deny an actual PUT, and the browser must observe that denial');
+        assert.equal(deniedActions.includes('complete') || deniedActions.includes('image'), false);
+        assert.deepEqual(receipts, []);
+      } else {
+        assert.deepEqual(receipts.map(part => part.partNumber), [1]);
+        assert.ok(heldParts.size > 0);
+      }
       assert.ok(s3.sent.some(c => c.type === 'AbortMultipartUploadCommand' && c.input.Key === key));
       assert.equal(s3.objects.has(key), false);
-      assert.equal(parts.size, 1);
+      assert.equal(s3.sent.some(c => c.type === 'CompleteMultipartUploadCommand' && c.input.Key === key), false);
       verified = ['Fixture confirmed the abort', '0 completed objects at this key · ' + s3.uploads.size + ' pending multipart uploads'];
     }
+    await assertConsolePrivacy();
     if (recording) {
       await page.locator('main').evaluate((main, [title, detail]) => {
         const note = document.createElement('p');
@@ -455,4 +511,15 @@ if (!recording) test('a failed image lookup can be retried and a new run clears 
   await page.getByTestId('status').getByText('failed', { exact: true }).waitFor();
   assert.equal(await link.count(), 0);
   assert.equal(lookups, 2);
+});
+
+if (!recording) test('console privacy check detects a fixture token in a nested non-trace argument', async t => {
+  const { page } = await demoPage(t);
+  const check = monitorConsolePrivacy(page);
+  await Promise.all([
+    page.waitForEvent('console'),
+    page.evaluate(() => console.warn('Uploader warning', { detail: { token: 'token-B' } })),
+  ]);
+  await assert.rejects(check, error =>
+    error.message.startsWith('Application console arguments') && !error.message.includes('token-B'));
 });
