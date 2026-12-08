@@ -18,6 +18,7 @@ select { display:block; margin:.25rem 0 0; max-width:100%; background:#fff; bord
 .source-image { display:grid; grid-template-columns:clamp(5.5rem,24vw,9rem) minmax(0,1fr); align-items:center;
   gap:.6rem .85rem; margin:.6rem 0 1rem }
 .source-image img { display:block; width:100%; height:auto; border:1px solid #849c94 }
+.source-image figcaption { min-width:0; overflow-wrap:anywhere }
 .source-image figcaption span,.image-link span { display:block; font-size:.86rem; color:#435c59 }
 .scenario-description { font-size:.9rem; margin:.7rem 0 }
 .image-link { margin:.8rem 0 0 }

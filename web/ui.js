@@ -112,8 +112,7 @@ export function mount({ implementation, scenarios, scenario, upload }) {
       [1, 2, 3, 4, 5, 6].every(n => proof.accepted.some(part => part.partNumber === n && (n !== 6 || part.task === 'B')));
     return h('main', [h('div', { class: 'upload-workspace' }, [
       h('header', [h('p', { class: 'project' }, environment),
-        h('h1', { 'data-testid': 'implementation', 'data-implementation': implementation.id }, implementation.label + ' upload'),
-        purpose && h('p', purpose)]),
+        h('h1', { 'data-testid': 'implementation', 'data-implementation': implementation.id }, implementation.label + ' upload')]),
       h('figure', { class: 'source-image' }, [
         h('img', { src: sourceUrl, 'data-testid': 'source-image', alt: 'Test card with six numbered color bands, one per upload part',
           width: WIDTH, height: HEIGHT }),
@@ -132,6 +131,7 @@ export function mount({ implementation, scenarios, scenario, upload }) {
         disabled: state.status === 'uploading' }, 'Upload test image'),
         h('button', { 'data-testid': 'cancel', class: 'secondary', onClick: cancel,
           disabled: !state.canCancel }, 'Cancel')])]),
+      purpose && h('p', { class: 'scenario-description' }, purpose),
       h('p', { class: 'scenario-description' }, scenarios[scenario].description),
       h('div', { class: 'row' }, [h('label', { for: 'progress' }, 'Progress'), h('span', state.progress + '%')]),
       h('progress', { id: 'progress', 'data-testid': 'progress', max: 100, value: state.progress }),

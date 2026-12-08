@@ -346,9 +346,12 @@ if (!recording) test('implementation catalog, navigation and explicit selection 
     await nav.locator('a[data-implementation="' + id + '"]').click();
     assert.equal(await current.innerText(), label);
     assert.equal(await page.getByTestId('implementation').getAttribute('data-implementation'), id);
-    assert.ok(await page.getByTestId('start').evaluate(button =>
-      document.documentElement.scrollWidth === innerWidth && button.getBoundingClientRect().bottom <= innerHeight),
-      'Source preview and upload controls should fit the mobile viewport');
+    const layout = await page.getByTestId('start').evaluate(button => ({
+      pageWidth: document.documentElement.scrollWidth, width: innerWidth, height: innerHeight,
+      buttonBottom: Math.ceil(button.getBoundingClientRect().bottom),
+    }));
+    assert.ok(layout.pageWidth <= layout.width && layout.buttonBottom <= layout.height,
+      id + ' mobile layout: ' + JSON.stringify(layout));
     const scenario = await page.locator('#scenario').inputValue() === 'success' ? 'cancel' : 'success';
     await page.locator('#scenario').selectOption(scenario);
     await page.waitForURL(root + '?scenario=' + scenario + '&implementation=' + id);
