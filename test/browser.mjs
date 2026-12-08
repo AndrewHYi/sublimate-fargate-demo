@@ -343,8 +343,11 @@ if (!recording) test('implementation catalog, navigation and explicit selection 
   assert.equal(await current.innerText(), 'After · Sublimate');
   await page.setViewportSize({ width: 375, height: 760 });
   for (const { id, label } of catalog) {
-    await nav.locator('a[data-implementation="' + id + '"]').click();
-    assert.equal(await current.innerText(), label);
+    const link = nav.getByRole('link', { name: 'After · ' + label, exact: true });
+    assert.equal(await link.count(), 1);
+    await link.click();
+    assert.equal(await current.getAttribute('data-implementation'), id);
+    assert.equal(await link.getAttribute('aria-current'), 'page');
     assert.equal(await page.getByTestId('implementation').getAttribute('data-implementation'), id);
     const layout = await page.getByTestId('start').evaluate(button => ({
       pageWidth: document.documentElement.scrollWidth, width: innerWidth, height: innerHeight,
@@ -355,6 +358,7 @@ if (!recording) test('implementation catalog, navigation and explicit selection 
     const scenario = await page.locator('#scenario').inputValue() === 'success' ? 'cancel' : 'success';
     await page.locator('#scenario').selectOption(scenario);
     await page.waitForURL(root + '?scenario=' + scenario + '&implementation=' + id);
+    assert.equal(await link.getAttribute('aria-current'), 'page');
     assert.equal(await page.getByTestId('implementation').innerText(), label + ' upload');
   }
   await page.goto(root + '?implementation=sublimate');

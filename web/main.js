@@ -19,7 +19,7 @@ export function startDemo([baseline, ...candidates]) {
   baselineLink.after(...candidates.map(candidate => {
     const link = document.createElement('a');
     link.href = baselineLink.pathname + '?' + new URLSearchParams({ scenario, implementation: candidate.id });
-    link.textContent = candidate.label;
+    link.textContent = 'After · ' + candidate.label;
     link.dataset.implementation = candidate.id;
     if (candidate === selected) link.setAttribute('aria-current', 'page');
     return link;
