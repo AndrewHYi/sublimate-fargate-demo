@@ -1,0 +1,15 @@
+{
+  "name": "@sublimate-demo/ferrumist",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Rust/WebAssembly multipart uploader for browsers",
+  "type": "module",
+  "exports": "./pkg/index.js",
+  "files": ["pkg/index.js", "LICENSE", "THIRD-PARTY-NOTICES.txt"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AndrewHYi/sublimate-fargate-demo.git",
+    "directory": "packages/ferrumist"
+  }
+}
