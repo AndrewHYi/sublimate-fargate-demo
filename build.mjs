@@ -1,5 +1,5 @@
 import { build } from 'esbuild';
-import { copyFile, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { readCatalog } from './implementations/catalog.mjs';
 import { checkPackagePin } from './implementations/package-pin.mjs';
 
@@ -33,3 +33,15 @@ await build({ ...options,
 });
 await writeFile('dist/implementations.json', JSON.stringify(catalog) + '\n');
 await Promise.all(['index.html', 'style.css'].map(name => copyFile('web/' + name, 'dist/' + name)));
+
+// The parent project supplies the reviewed submissions when assembling a session.
+await rm('dist/gallery', { recursive: true, force: true });
+const gallery = await stat('session-gallery').catch(error => {
+  if (error.code !== 'ENOENT') throw error;
+});
+if (gallery?.isDirectory()) {
+  await cp('session-gallery', 'dist/gallery', { recursive: true });
+} else {
+  await mkdir('dist/gallery');
+  await copyFile('web/gallery-standalone.html', 'dist/gallery/candidates.html');
+}

@@ -43,6 +43,12 @@ export function proofServer({ demo, task, scenarios, route, log = console.info }
       requireCondition(path.startsWith(prefix), 404, 'Unknown route');
       const relative = path.slice(prefix.length);
       let asset = assets.get(relative);
+      if (request.method === 'GET' && relative.startsWith('gallery/')) {
+        const file = relative.endsWith('/') ? relative + 'index.html' : relative;
+        const match = /^gallery\/(?:[a-z0-9-]+\/)*[a-z0-9-]+\.(html|css|js)$/.exec(file);
+        requireCondition(match, 404, 'Unknown gallery page');
+        asset = [file, { html: 'text/html', css: 'text/css', js: 'text/javascript' }[match[1]]];
+      }
       if (request.method === 'GET' && relative.startsWith('implementations/')) {
         const catalog = JSON.parse(await readFile(new URL('../dist/implementations.json', import.meta.url), 'utf8'));
         const names = ['sublimate', ...catalog.map(entry => entry.id)];
@@ -53,7 +59,12 @@ export function proofServer({ demo, task, scenarios, route, log = console.info }
         const [name, type] = asset;
         if (name === 'implementations.json') response.setHeader('Access-Control-Allow-Origin', '*');
         response.setHeader('Content-Type', type + '; charset=utf-8');
-        return response.end(await readFile(new URL('../dist/' + name, import.meta.url)));
+        try {
+          return response.end(await readFile(new URL('../dist/' + name, import.meta.url)));
+        } catch (error) {
+          if (error.code === 'ENOENT') throw new Problem(404, 'Asset not found');
+          throw error;
+        }
       }
       const [api, scenario, action, ...extra] = relative.split('/');
       requireCondition(api === 'api' && scenarios.includes(scenario) && action && !extra.length, 404);
