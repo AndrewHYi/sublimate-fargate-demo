@@ -2,8 +2,8 @@ import { observeUpload } from './trace.js';
 import { mount } from './ui.js';
 
 const scenarios = {
-  success: { title: 'Task A and task B', description: 'When task B signs part 6, its presigned URL carries both B’s credentials and B’s signature. The browser uses that URL to upload directly to S3.' },
-  cancel: { title: 'Cancel during upload', description: 'Each signing task issues a complete S3 URL with its own credentials and signature. Cancel while a part is in flight to see the server abort the multipart upload.' },
+  success: { title: 'A different server signs the last part', description: 'A busy app can spread requests across two servers. Either server can give your browser permission to upload. A second server signs the link for the last part. Your browser can use that link to finish the same file.' },
+  cancel: { title: 'Cancel after one part uploads', description: 'Start the demo to see what happens to a partial file. As soon as storage accepts a part, the demo automatically cancels the upload and discards the unfinished image.' },
 };
 
 export function startDemo([baseline, ...candidates]) {
@@ -33,14 +33,14 @@ export function startDemo([baseline, ...candidates]) {
     return;
   }
   document.title = selected.label + ' Fargate upload';
-  mount({ implementation: selected, scenarios, scenario, upload: async ({ config, file, progress, ready, signed, proof, trace }) => {
+  mount({ implementation: selected, scenarios, scenario, upload: async ({ config, file, progress, ready, signed, accepted, proof, trace, saved, onSaved }) => {
     const { default: Uploader } = await selected.load();
-    const restore = observeUpload(config.endpoint, trace, signed, proof.accepted);
+    const restore = observeUpload(config.endpoint, trace, signed, accepted);
     try {
       const uploader = new Uploader();
       proof.implementation = selected.id;
       await uploader.setup({ endpoint: config.endpoint });
-      const result = uploader.add({ name: file.name, file, progress, warn: () => trace('Retry scheduled') });
+      const result = uploader.add({ name: file.name, file, progress, saved, onSaved, warn: () => trace('Retry scheduled') });
       ready(() => uploader.cancel());
       return await result.then(key => {
         proof.promiseOutcome = 'resolved';

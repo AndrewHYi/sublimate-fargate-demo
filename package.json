@@ -19,6 +19,7 @@
     "@aws-sdk/client-s3": "3.1186.0",
     "@aws-sdk/s3-request-presigner": "3.1186.0",
     "@sublimate-demo/ferrumist": "git+https://github.com/AndrewHYi/ferrumist.git#76ae44b253f746ed008d9fdb79b940effa0d8c5c",
+    "@sublimate-demo/rehydrate": "git+https://github.com/AndrewHYi/rehydrate.git#f1226d06c004e72513340e6fc04953ea00ef6465",
     "evaporate-patched": "git+https://github.com/AndrewHYi/EvaporateJS.git#19b4d6cc6465c78ac4d0101b38cf7adcd0460bac",
     "sublimate": "git+https://github.com/AndrewHYi/sublimate.git#e6782b503b842f99d9c0de0804e744e744e050f7",
     "vue": "3.5.47"

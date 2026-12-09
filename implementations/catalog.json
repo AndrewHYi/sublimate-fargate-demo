@@ -5,10 +5,17 @@
   },
   {
     "id": "ferrumist",
-    "label": "Ferrumist"
+    "label": "Ferrumist",
+    "package": "@sublimate-demo/ferrumist"
   },
   {
     "id": "evaporate-patched",
-    "label": "EvaporateJS Patched"
+    "label": "EvaporateJS Patched",
+    "package": "evaporate-patched"
+  },
+  {
+    "id": "rehydrate",
+    "label": "Rehydrate",
+    "package": "@sublimate-demo/rehydrate"
   }
 ]

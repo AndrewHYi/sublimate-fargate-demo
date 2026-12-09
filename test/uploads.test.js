@@ -158,3 +158,86 @@ test('only a completed session can issue an inline GET for its own BMP', async t
   await post('config');
   assert.equal((await post('image', body)).status, 403);
 });
+
+test('Rehydrate restores ordered receipts only for its cookie, scenario, and active upload', async t => {
+  const { post } = await fixture(t);
+  const mode = { implementation: 'rehydrate' };
+  assert.equal((await post('resume', mode)).body, null);
+  const config = await post('config', mode);
+  const cookie = config.headers.get('set-cookie').split(';')[0];
+  const created = (await post('start', { ...mode, ...startBody })).body;
+  const id = { ...mode, ...created, requestId: startBody.requestId };
+  const receipt = part => post('checkpoint', { ...id, ...part });
+  assert.equal((await receipt(validParts[1])).status, 409);
+  assert.equal((await receipt({ partNumber: 1, etag: 'unquoted' })).status, 400);
+  assert.equal((await post('checkpoint', { ...id, ...validParts[0], uploadId: 'unrelated' })).status, 403);
+  assert.equal((await post('complete', { ...id, parts: validParts })).status, 409);
+  assert.equal((await receipt(validParts[0])).status, 200);
+  assert.equal((await receipt(validParts[0])).status, 200);
+  assert.equal((await receipt({ partNumber: 1, etag: '"other"' })).status, 409);
+  for (const part of validParts.slice(1, 5)) assert.equal((await receipt(part)).status, 200);
+  assert.equal((await post('config', mode)).status, 409);
+  const result = await post('resume', mode);
+  assert.deepEqual(result.body, { ...config.body, ...created, operationId: id.requestId, size: FILE_SIZE, partSize: PART_SIZE, parts: validParts.slice(0, 5) });
+  assert.equal(result.headers.has('set-cookie'), false);
+  assert.equal((await post('resume', mode, 'A', { Cookie: '' })).body, null);
+  assert.equal((await post('resume', mode, 'A', { Cookie: cookie.replace('_success=', '_cancel=') })).body, null);
+  await post('config'); // Another demo has its own cookie.
+  assert.deepEqual((await post('resume', mode, 'A', { Cookie: cookie })).body, result.body);
+  const owner = (action, body) => post(action, body, 'A', { Cookie: cookie });
+  assert.equal((await owner('checkpoint', { ...id, ...validParts[5] })).status, 200);
+  assert.equal((await owner('complete', { ...id, parts: validParts })).status, 200);
+  assert.equal((await owner('resume', mode)).body, null);
+});
+
+test('Rehydrate recovers the original upload after losing the storage start response', async t => {
+  const { post, s3 } = await fixture(t);
+  const mode = { implementation: 'rehydrate' };
+  const config = (await post('config', mode)).body;
+  const send = s3.send;
+  s3.send = async command => {
+    const result = await send(command);
+    if (command.constructor.name === 'CreateMultipartUploadCommand') {
+      s3.send = send;
+      throw Error('Storage response lost');
+    }
+    return result;
+  };
+  assert.equal((await post('start', { ...mode, ...startBody })).status, 503);
+  const [uploadId] = s3.uploads.keys();
+  assert.ok(uploadId);
+  const blocked = await post('config', mode);
+  assert.equal(blocked.status, 409);
+  assert.equal(blocked.headers.has('set-cookie'), false);
+  const saved = await post('resume', mode);
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.uploadId, uploadId);
+  assert.equal(saved.body.operationId, startBody.requestId);
+  assert.equal(saved.body.key, config.key);
+  assert.deepEqual(saved.body.parts, []);
+  assert.equal(s3.sent.filter(c => c.type === 'CreateMultipartUploadCommand').length, 1);
+});
+
+test('Rehydrate retains the cookie until interrupted cancellation finishes', async t => {
+  const { post, s3 } = await fixture(t, 'cancel');
+  const mode = { implementation: 'rehydrate' };
+  await post('config', mode);
+  const created = (await post('start', { ...mode, ...startBody })).body;
+  const send = s3.send;
+  s3.send = async command => {
+    if (command.constructor.name === 'AbortMultipartUploadCommand') throw Error('Storage unavailable');
+    return send(command);
+  };
+  assert.equal((await post('abort', { ...mode, ...created, requestId: startBody.requestId })).status, 503);
+  assert.equal((await post('resume', mode)).status, 503);
+  const blocked = await post('config', mode);
+  assert.equal(blocked.status, 409);
+  assert.equal(blocked.headers.has('set-cookie'), false);
+  assert.equal(s3.uploads.size, 1);
+  s3.send = send;
+  const recovered = await post('resume', mode);
+  assert.equal(recovered.status, 200);
+  assert.equal(recovered.body, null);
+  assert.equal(s3.uploads.size, 0);
+  assert.equal((await post('config', mode)).status, 200);
+});
