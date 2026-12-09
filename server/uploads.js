@@ -181,12 +181,23 @@ export function uploadRoutes({ s3, config, sessions, presign = getSignedUrl }) {
     // Reopening the demo must never replace an active upload with a fresh cookie.
     if (checkpointed && (action === 'resume' || action === 'config')) {
       const token = sessions.token(request, scope, true);
-      let session;
-      if (token) {
+      const resumable = token && await serial(token, async () => {
+        let session;
         try { session = await sessions.read(token, scenario); }
-        catch (error) { if (!(error instanceof Problem && error.status === 403)) throw error; }
-      }
-      const resumable = savedUpload(session?.value);
+        catch (error) {
+          if (error instanceof Problem && error.status === 403) return null;
+          throw error;
+        }
+        const state = session.value;
+        if (state.parts && (state.status === 'starting' || state.status === 'aborting')) {
+          requireCondition(action === 'resume', 409, 'Check the current upload before starting another');
+          // Finish the original operation with its original ID before the cookie can be replaced.
+          const original = { requestId: state.operationId, name: NAME };
+          if (state.status === 'starting') await handle(session, 'start', { ...original, size: FILE_SIZE, partSize: PART_SIZE });
+          else await handle(session, 'abort', original);
+        }
+        return savedUpload(state);
+      });
       if (action === 'resume') return resumable;
       requireCondition(!resumable, 409, 'Resume or discard the current upload first');
     }

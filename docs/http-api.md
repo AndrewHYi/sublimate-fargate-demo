@@ -29,7 +29,7 @@ Rehydrate includes `"implementation":"rehydrate"` in each API request. Its 45-mi
 
 After each successful PUT, the browser posts the upload identity, `partNumber` and quoted `etag` to `/checkpoint`. Repeating an identical receipt succeeds. A skipped part or conflicting ETag returns 409. The server acknowledges after saving the receipt. Completion checks all six ETags against that record.
 
-A fresh tab posts to `/resume` with the implementation field and its browser cookie. The response is JSON `null` when no resumable upload exists. Otherwise it contains the original config, operation ID, upload ID, byte size, part size and receipts. The browser regenerates the fixed test card, requests fresh URLs starting at the first missing receipt, and submits the original manifest with the remaining receipts appended. A tab closed between a PUT and its checkpoint can send that part again at the same part number. The deterministic fixture makes the bytes identical.
+A fresh tab posts to `/resume` with the implementation field and its browser cookie. If storage interrupted a start or cancellation, the backend finishes that operation using its original ID. A fresh configuration stays blocked until recovery succeeds. The response is JSON `null` when no resumable upload exists. Otherwise it contains the original config, operation ID, upload ID, byte size, part size and receipts. The browser regenerates the fixed test card, requests fresh URLs starting at the first missing receipt, and submits the original manifest with the remaining receipts appended. A tab closed between a PUT and its checkpoint can send that part again at the same part number. The deterministic fixture makes the bytes identical.
 
 ### Complete
 
