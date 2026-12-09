@@ -44,7 +44,7 @@ Build with `npm run build` and serve with `npm start`. Set `TASK_ID` to `A` or `
 
 **After · Sublimate** (Demo 2) shows how an upload finishes when the load balancer switches signing tasks. Each task returns a complete presigned S3 URL with its own credentials and signature. Sublimate requests up to five URLs at once, uploads up to five parts in parallel with XHR, and retries transient failures.
 
-**After · Serial Fetch** (Demo 3) uses the same signing API, fixture and integration tests with an independently written uploader. It requests one URL, uploads that part with native `fetch()` and waits for S3 before requesting the next. Each part gets one attempt.
+**After · Serial Fetch** (Demo 3) uses the same signing API, fixture and integration tests with an independently written uploader. It requests one URL, uploads that part with native `fetch()` and waits for S3 before requesting the next. Each part gets one attempt. [Set up Serial Fetch](./implementations/serial-fetch/README.md)
 
 **After · Ferrumist** (Demo 4) runs the Rust/WebAssembly uploader installed from its public repository at a pinned Git commit. Rust requests presigned URLs in pairs and uploads parts in order with browser fetch. Task B signs the last pair, so the trace shows parts 5 and 6 under B. Run `npm ci` to install the same dependency used in production demo builds. [Ferrumist repository](https://github.com/AndrewHYi/ferrumist) · [Package CI](https://github.com/AndrewHYi/ferrumist/actions/workflows/ci.yml) · [Pinned dependency](package.json)
 
