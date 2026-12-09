@@ -1,17 +1,18 @@
 import { createApp, h, onUnmounted, reactive } from 'vue';
-import { fixtureInspector } from './inspector.js';
+import { fixtureInspector, serverName } from './inspector.js';
 import { startTrace } from './trace.js';
 import { fixtureFile, HEIGHT, WIDTH, PART_COUNT, PART_SIZE } from '../fixture.js';
 
 const demoPurpose = new Map([
-  ['sublimate', 'Demo 2 demonstrates the signing fix that Serial Fetch reuses in Demo 3. Sublimate requests URLs in batches of up to five, uploads up to five parts in parallel with XHR, and retries transient failures.'],
-  ['serial-fetch', 'Demo 3 swaps Sublimate for Serial Fetch to test another uploader with the same signing fix as Demo 2. Serial Fetch requests one URL, uploads that part with fetch, and waits for S3 before requesting the next. Each part gets one attempt.'],
-  ['ferrumist', 'Demo 4 uses the same signing fix as Sublimate. Ferrumist runs the upload in Rust compiled to WebAssembly. It requests two part URLs at a time and uses browser fetch to send each part in order. On a completed upload, task B signs parts 5 and 6.'],
-  ['rehydrate', 'Upload five parts, close this tab, and reopen this demo in the same browser. The new tab reads the saved receipts and asks task B to sign the last 6 MiB.'],
-  ['evaporate-patched', 'Demo 5 runs a fork of the EvaporateJS library used in Demo 1. The fork requests a complete URL for each part and sends that part with XHR. When task B signs part 6, the browser uses B’s URL and S3 can accept it.'],
+  ['sublimate', 'Sublimate uploads up to five parts at a time. It can retry a part if a request fails temporarily.'],
+  ['serial-fetch', 'Serial Fetch uploads one part at a time. It waits for storage to accept each part before asking for the next link.'],
+  ['ferrumist', 'Ferrumist asks for two upload links at a time. The second server signs the links for parts 5 and 6.'],
+  ['rehydrate', 'Choose “Upload five parts and pause” to try switching tabs. Once five parts are saved, reopen this demo in the same browser. You can finish by uploading just the last part.'],
+  ['evaporate-patched', 'This version of EvaporateJS asks for a signed link for each part of the image. The browser uploads each part using the link it receives.'],
 ]);
 
 export function mount({ implementation, scenarios, scenario, upload }) {
+  const autoCancel = scenario === 'cancel';
   const rehydrate = implementation.id === 'rehydrate';
   const endpoint = '/a/sublimate/api/' + scenario;
   const scope = rehydrate ? { implementation: 'rehydrate' } : {};
@@ -126,15 +127,25 @@ export function mount({ implementation, scenarios, scenario, upload }) {
             });
           }
         },
-        progress: ratio => { state.progress = Math.round(ratio * 100); },
+        progress(ratio) {
+          if (!autoCancel) state.progress = Math.round(ratio * 100);
+        },
+        accepted(receipt) {
+          proof.accepted.push(receipt);
+          if (autoCancel) {
+            state.progress = Math.round(100 * proof.accepted.length / PART_COUNT);
+            void cancel();
+          }
+        },
         signed(task, partNumbers) { proof.events.push({ type: 'signed', task, partNumbers }); },
         failure(code, partNumber, task) {
           proof.events.push({ type: 's3-error', code, partNumber, task });
-          state.message = 'S3 returned ' + code + ' for part ' + partNumber + ' signed by task ' + task + '.';
+          state.message = 'S3 returned ' + code + ' for part ' + partNumber + ' signed by the ' + serverName(task).toLowerCase() + '.';
         },
         ready(fn) {
           cancelUpload = () => { trace('Cancel requested'); return fn(); };
           state.canCancel = true;
+          if (autoCancel && resumed?.parts.length) void cancel();
         },
       });
       if (typeof resultKey !== 'string' || !resultKey || resultKey !== config.key) {
@@ -159,7 +170,7 @@ export function mount({ implementation, scenarios, scenario, upload }) {
         try {
           await cancellation;
           saved = null;
-          Object.assign(state, { status: 'cancelled', message: '', savedCount: 0, restoredCount: 0 });
+          Object.assign(state, { status: 'cancelled', message: 'Upload cancelled. The unfinished image was discarded.', savedCount: 0, restoredCount: 0 });
         }
         catch { state.status = 'failed'; state.message = 'Cleanup could not be confirmed.'; }
       } else {
@@ -210,38 +221,38 @@ export function mount({ implementation, scenarios, scenario, upload }) {
           ? h('button', { 'data-testid': 'resume', onClick: () => start() },
             remainingMiB ? 'Resume last ' + remainingMiB + ' MiB' : 'Finish saved upload')
           : h('button', { 'data-testid': 'start', onClick: () => start(),
-            disabled: busy || (rehydrate && state.status === 'failed') }, 'Upload test image'),
+            disabled: busy || (rehydrate && state.status === 'failed') }, autoCancel ? 'Start cancellation demo' : 'Upload test image'),
         state.status === 'resumable'
           ? h('button', { class: 'secondary', onClick: discard }, 'Discard saved upload')
-          : h('button', { 'data-testid': 'cancel', class: 'secondary', onClick: cancel,
+          : !autoCancel && h('button', { 'data-testid': 'cancel', class: 'secondary', onClick: cancel,
             disabled: !state.canCancel }, 'Cancel'),
         rehydrate && ['unavailable', 'failed'].includes(state.status) &&
           h('button', { class: 'secondary', onClick: findSaved }, 'Check saved upload'),
       ])]),
-      rehydrate && h('div', { class: 'receipts' }, [
+      rehydrate && !autoCancel && h('div', { class: 'receipts' }, [
         h('p', { 'data-testid': 'saved-parts', role: 'status' },
           state.savedCount + ' of ' + PART_COUNT + ' parts saved · ' + state.savedCount * partMiB + ' MiB'),
         h('ol', { 'aria-label': 'Saved part receipts' }, Array.from({ length: PART_COUNT }, (_, i) =>
           h('li', { class: i < state.savedCount ? 'saved' : '', 'aria-label':
             'Part ' + (i + 1) + (i < state.savedCount ? ' saved' : ' pending') }, String(i + 1)))),
       ]),
-      purpose && h('p', { class: 'scenario-description' }, purpose),
       h('p', { class: 'scenario-description' }, scenarios[scenario].description),
+      !autoCancel && purpose && h('p', { class: 'scenario-description' }, purpose),
       h('div', { class: 'row' }, [h('label', { for: 'progress' }, 'Progress'), h('span', state.progress + '%')]),
       h('progress', { id: 'progress', 'data-testid': 'progress', max: 100, value: state.progress }),
+      state.message && h('p', { role: 'status' }, state.message),
       h('table', { 'data-testid': 'tasks' }, [
         state.restoredCount > 0 && h('caption', 'Requests made by this tab'),
-        h('thead', h('tr', ['URL issuer', 'Signed parts', 'Accepted PUTs'].map(title => h('th', { scope: 'col' }, title)))),
-        h('tbody', ['A', 'B'].map(task => h('tr', [h('th', { scope: 'row' }, 'Task ' + task),
+        h('thead', h('tr', ['Server', 'Parts it signed', 'Parts uploaded'].map(title => h('th', { scope: 'col' }, title)))),
+        h('tbody', ['A', 'B'].map(task => h('tr', [h('th', { scope: 'row' }, serverName(task)),
           h('td', byNumber(assignments.get(task) ?? [])),
           h('td', byNumber(proof.accepted.filter(p => p.task === task).map(p => p.partNumber))),
         ]))),
       ]),
-      mixedComplete && h('p', { class: 'result' }, 'Upload complete using URLs from both tasks.'),
+      mixedComplete && h('p', { class: 'result' }, 'Upload complete. The browser used links from both servers.'),
       h('dl', [h('dt', 'Status'), h('dd', { 'data-testid': 'status', 'aria-live': 'polite' }, state.status),
         h('dt', 'Upload promise'), h('dd', { 'data-testid': 'outcome' }, proof.promiseOutcome || '—'),
         h('dt', 'Object key'), h('dd', { 'data-testid': 'key' }, proof.key || '—')]),
-      state.message && h('p', { role: 'status' }, state.message),
       state.loadingImage && h('p', { role: 'status' }, 'Getting the S3 image link…'),
       state.imageUrl && h('p', { class: 'image-link' }, [
         h('a', { href: state.imageUrl, 'data-testid': 's3-image-link', target: '_blank', rel: 'noopener noreferrer' },

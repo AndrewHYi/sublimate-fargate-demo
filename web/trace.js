@@ -68,7 +68,7 @@ export function observeUpload(endpoint, trace, signed, accepted) {
     signed(task, parts);
   }
   function recordPut({ task, part }, status) {
-    if (status >= 200 && status < 300) accepted.push({ task, partNumber: part, status });
+    if (status >= 200 && status < 300) accepted({ task, partNumber: part, status });
   }
 
   const nativeOpen = XMLHttpRequest.prototype.open;
@@ -76,14 +76,15 @@ export function observeUpload(endpoint, trace, signed, accepted) {
     const request = match(method.toUpperCase(), url);
     if (request) {
       observeRequest(this, trace, request.action, request.details, request);
-      this.addEventListener('load', () => {
-        if (request.storage) recordPut(request.details, this.status);
-        if (request.op === 'sign' && this.status === 200) {
-          let body;
-          try { body = this.responseType === 'json' ? this.response : JSON.parse(this.responseText); }
-          catch { return; }
-          recordSigned(this.getResponseHeader('X-Proof-Task'), body?.urls);
-        }
+      if (request.storage) this.addEventListener('readystatechange', () => {
+        if (this.readyState === XMLHttpRequest.DONE) recordPut(request.details, this.status);
+      }, true);
+      if (request.op === 'sign') this.addEventListener('load', () => {
+        if (this.status !== 200) return;
+        let body;
+        try { body = this.responseType === 'json' ? this.response : JSON.parse(this.responseText); }
+        catch { return; }
+        recordSigned(this.getResponseHeader('X-Proof-Task'), body?.urls);
       }, { once: true });
     }
     return nativeOpen.call(this, method, url, ...args);

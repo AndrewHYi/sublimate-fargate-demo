@@ -40,7 +40,7 @@ function monitorConsolePrivacy(page) {
 const catalog = JSON.parse(await readFile(new URL('../dist/implementations.json', import.meta.url)));
 const baseline = { id: 'sublimate', label: 'Sublimate' };
 const cases = (recording ? [baseline] : [baseline, ...catalog]).flatMap(implementation => {
-  const names = recording ? ['success', 'cancel'] : ['success', 'cancel', 'denied'];
+  const names = recording ? ['success', 'cancel'] : ['success', 'cancel', 'manual-cancel', 'denied'];
   if (!recording && implementation === baseline) names.push('retry');
   if (!recording && implementation.id === 'ferrumist') names.push('lost-completion');
   return names.map(name => ({ implementation, name }));
@@ -52,7 +52,11 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
   const patchedEvaporate = implementation.id === 'evaporate-patched';
   const denied = name === 'denied';
   const scenario = name === 'cancel' ? 'cancel' : 'success';
-  const expectComplete = scenario === 'success' && !denied;
+  const manualCancel = name === 'manual-cancel';
+  const cancelling = scenario === 'cancel' || manualCancel;
+  const expectComplete = !cancelling && !denied;
+  // The patched uploader sends two parts concurrently. Let part 2 arrive first.
+  const acceptedBeforeCancel = patchedEvaporate && !manualCancel ? 2 : 1;
   let deniedPuts = 0;
   const deniedActions = [];
   const completionRequests = [];
@@ -148,7 +152,7 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
         return route.fulfill({ status: 503, headers: { 'Access-Control-Allow-Origin': origin },
           body: '<Error><Code>SlowDown</Code><Message>Local fixture mismatch</Message></Error>' });
       }
-      if (scenario === 'cancel' && n > 1) {
+      if (cancelling && n !== acceptedBeforeCancel) {
         heldParts.add(n);
         confirmHeld();
         await hold;
@@ -212,15 +216,16 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
     await delay(1500);
   }
   try {
-    if (scenario === 'cancel') {
+    if (manualCancel) {
       const firstPut = page.waitForResponse(r => r.request().method() === 'PUT' &&
         new URL(r.url()).searchParams.get('partNumber') === '1' && r.ok());
       await page.getByTestId('start').click();
       await firstPut;
       await putHeld;
       await page.waitForFunction(() => window.proof.accepted.some(p => p.partNumber === 1));
-      if (recording) await delay(900);
       await page.getByTestId('cancel').click();
+    } else if (scenario === 'cancel') {
+      await page.getByRole('button', { name: 'Start cancellation demo' }).click();
     } else if (denied) {
       await Promise.all([
         page.waitForRequest(request => request.url() === origin + '/a/sublimate/api/success/abort' && request.method() === 'POST'),
@@ -274,9 +279,11 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
     assert.ok(rows.some(row => row.action === 'API ' + (expectComplete ? 'complete' : 'abort') + ' response' &&
       row.task === 'A' && row.status === 200));
     assert.equal(rows.at(-1).action, 'Upload promise ' + promiseOutcome);
-    if (scenario === 'cancel') {
+    if (cancelling) {
       assert.ok(rows.some(row => row.action === 'Cancel requested'));
-      assert.ok(rows.some(row => row.action === 'S3 PUT interrupted'));
+      if (manualCancel) assert.ok(rows.some(row => row.action === 'S3 PUT interrupted'));
+      else assert.equal(await page.getByTestId('progress').getAttribute('value'), '17');
+      assert.ok(await page.getByText('Upload cancelled. The unfinished image was discarded.').isVisible());
     }
     if (exerciseRetry) {
       const attempts = puts.filter(row => row.part === 3).map(({ status, code }) => [status, code]);
@@ -284,7 +291,7 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
       assert.ok(rows.some(row => row.action === 'Retry scheduled'));
     }
     let verified;
-    const expectedStatus = denied ? 'failed' : scenario === 'cancel' ? 'cancelled' : 'complete';
+    const expectedStatus = denied ? 'failed' : cancelling ? 'cancelled' : 'complete';
     assert.equal(await page.getByTestId('status').textContent(), expectedStatus);
     assert.equal(s3.uploads.size, 0);
     if (expectComplete) {
@@ -319,7 +326,7 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
       }
       const digest = hash.digest('hex');
       assert.equal(digest, '0efe12a4597c32a36b44e2492a93da121a4bf23c70ea9d8269341334d785636b');
-      assert.ok(await page.getByText('Upload complete using URLs from both tasks.').isVisible());
+      assert.ok(await page.getByText('Upload complete. The browser used links from both servers.').isVisible());
       assert.ok(await link.isVisible());
       assert.ok(await link.getAttribute('href') === imageUrl, 'Link must use the exact backend presigned GET');
       assert.equal(await link.getAttribute('target'), '_blank');
@@ -354,8 +361,8 @@ for (const { implementation, name } of cases) test('built Vue app and SDK URLs i
         assert.equal(deniedActions.includes('complete') || deniedActions.includes('image'), false);
         assert.deepEqual(receipts, []);
       } else {
-        assert.deepEqual(receipts.map(part => part.partNumber), [1]);
-        assert.ok(heldParts.size > 0);
+        assert.deepEqual(receipts.map(part => part.partNumber), [acceptedBeforeCancel]);
+        if (manualCancel) assert.ok(heldParts.size > 0);
       }
       assert.ok(s3.sent.some(c => c.type === 'AbortMultipartUploadCommand' && c.input.Key === key));
       assert.equal(s3.objects.has(key), false);
