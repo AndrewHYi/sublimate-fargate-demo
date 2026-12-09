@@ -410,7 +410,14 @@ if (!recording) test('implementation catalog, navigation and explicit selection 
   await page.goto(root);
   const nav = page.getByRole('navigation', { name: 'Demo apps' });
   const gallery = nav.getByRole('link', { name: 'Candidate implementations', exact: true });
-  assert.equal(await gallery.getAttribute('href'), 'https://andrewyi.xyz/nr-fargate-lb-sign-research/candidates.html');
+  assert.equal(await gallery.getAttribute('href'), '/a/sublimate/gallery/candidates.html');
+  await gallery.click();
+  await page.getByRole('heading', { name: 'Candidate implementations' }).waitFor();
+  assert.equal(page.url(), root + 'gallery/candidates.html');
+  for (const invalid of ['missing.js', '%2e%2e%2fpackage.json', 'package.json']) {
+    assert.equal((await fetch(root + 'gallery/' + invalid)).status, 404);
+  }
+  await page.goBack();
   const current = nav.locator('[aria-current=page]');
   assert.equal(await current.innerText(), 'After · Sublimate');
   await page.setViewportSize({ width: 375, height: 760 });
