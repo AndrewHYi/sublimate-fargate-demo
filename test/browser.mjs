@@ -409,6 +409,8 @@ if (!recording) test('implementation catalog, navigation and explicit selection 
   assert.equal((await fetch(root + 'implementations/sublimate.js')).headers.get('Access-Control-Allow-Origin'), null);
   await page.goto(root);
   const nav = page.getByRole('navigation', { name: 'Demo apps' });
+  const gallery = nav.getByRole('link', { name: 'Candidate implementations', exact: true });
+  assert.equal(await gallery.getAttribute('href'), 'https://andrewyi.xyz/nr-fargate-lb-sign-research/candidates.html');
   const current = nav.locator('[aria-current=page]');
   assert.equal(await current.innerText(), 'After · Sublimate');
   await page.setViewportSize({ width: 375, height: 760 });
