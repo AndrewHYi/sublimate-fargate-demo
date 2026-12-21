@@ -22,7 +22,7 @@
     "@sublimate-demo/rehydrate": "git+https://github.com/AndrewHYi/rehydrate.git#f1226d06c004e72513340e6fc04953ea00ef6465",
     "evaporate-patched": "git+https://github.com/AndrewHYi/EvaporateJS.git#19b4d6cc6465c78ac4d0101b38cf7adcd0460bac",
     "sublimate": "git+https://github.com/AndrewHYi/sublimate.git#e6782b503b842f99d9c0de0804e744e744e050f7",
-    "vue": "3.5.47"
+    "vue": "3.5.48"
   },
   "devDependencies": {
     "esbuild": "0.28.2",
